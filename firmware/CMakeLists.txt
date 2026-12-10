@@ -16,7 +16,18 @@ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../core ${CMAKE_BINARY_DIR}/core)
 set(PDKEY_LED gpio CACHE STRING "status LED type: gpio, ws2812 or none")
 set(PDKEY_LED_PIN "" CACHE STRING "GPIO of the status LED (default: board LED for gpio)")
 
+# Presence: button (BOOT press per key operation) or passphrase (headless:
+# one key operation per UNLOCK). See PROTOCOL.md decision 36.
+set(PDKEY_PRESENCE button CACHE STRING "presence mode: button or passphrase")
+
 add_executable(pdkey main.c platform.c led.c usb_descriptors.c)
+if(PDKEY_PRESENCE STREQUAL "passphrase")
+  target_compile_definitions(pdkey PRIVATE PDKEY_PRESENCE_MODE=PDKEY_PRESENCE_PASSPHRASE)
+elseif(PDKEY_PRESENCE STREQUAL "button")
+  target_compile_definitions(pdkey PRIVATE PDKEY_PRESENCE_MODE=PDKEY_PRESENCE_BUTTON)
+else()
+  message(FATAL_ERROR "PDKEY_PRESENCE must be button or passphrase")
+endif()
 if(PDKEY_LED STREQUAL "ws2812")
   if(PDKEY_LED_PIN STREQUAL "")
     message(FATAL_ERROR "PDKEY_LED=ws2812 needs PDKEY_LED_PIN")

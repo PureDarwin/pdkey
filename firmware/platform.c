@@ -319,6 +319,7 @@ const pdkey_platform pdkey_rp2350_platform = {
 	.ctr_read = ctr_read,
 	.ctr_burn = ctr_burn,
 	.stepping = stepping,
+	.presence_mode = PDKEY_PRESENCE_MODE,
 };
 
 void pdkey_platform_setup(void)

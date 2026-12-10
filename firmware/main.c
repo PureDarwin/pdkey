@@ -91,6 +91,11 @@ static void poll_rx(void)
 			return;
 		}
 		send_frame(tx, r);
+#if PDKEY_PRESENCE_MODE == PDKEY_PRESENCE_PASSPHRASE
+		/* no button in this mode: a short green flash shows each signature */
+		if (r >= PDKEY_HDR_LEN && rx[2] == PDKEY_CMD_SIGN && tx[2] == PDKEY_OK)
+			led_flash(LED_GREEN, 150);
+#endif
 	}
 }
 
