@@ -192,11 +192,16 @@ shown or stored: there is no backup of the DSK by design. Rows must be blank."
 			[ -n "$v" ] || die "cannot read OTP row $((DSK_ROW + r)); is the stick in BOOTSEL? page 48 already locked?"
 			[ $((v)) -eq 0 ] || die "OTP row $(printf '0x%x' $((DSK_ROW + r))) is not blank ($v): a DSK is already there"
 		done
+		# Linux: /dev/shm (RAM). macOS has no RAM-only tmpfs: a private 0700
+		# directory under $TMPDIR on the (encrypted) APFS volume, wiped right after.
 		local shm=/dev/shm
-		[ -d "$shm" ] || shm=${XDG_RUNTIME_DIR:?no tmpfs for the DSK}
+		if [ ! -d "$shm" ]; then
+			shm=${XDG_RUNTIME_DIR:-}
+			[ -n "$shm" ] && [ -d "$shm" ] || shm=$(umask 077; mktemp -d "${TMPDIR:-/tmp}/pdkey.XXXXXX")
+		fi
 		tmp=$(umask 077; mktemp "$shm/pdkey-dsk.XXXXXX")
 		# shellcheck disable=SC2064
-		trap "dd if=/dev/zero of='$tmp' bs=32 count=1 conv=notrunc status=none 2>/dev/null; rm -f '$tmp'" EXIT
+		trap "dd if=/dev/zero of='$tmp' bs=32 count=1 conv=notrunc 2>/dev/null; rm -f '$tmp'" EXIT
 		head -c 32 /dev/urandom >"$tmp"
 	else
 		tmp=/dev/shm/pdkey-dsk.XXXXXX
@@ -204,9 +209,11 @@ shown or stored: there is no backup of the DSK by design. Rows must be blank."
 	fi
 	run "$PICOTOOL" otp load -e -s "$DSK_ROW" "$tmp" -t bin
 	if [ "$DRY" = 0 ]; then
-		local want got
+		local want got b0 b1
 		for ((r = 0; r < DSK_ROWS; r++)); do
-			want=$(od -An -tu2 -j $((2 * r)) -N 2 --endian=little "$tmp" | tr -d ' ')
+			# two bytes, little-endian (portable od: no --endian on macOS)
+			read -r b0 b1 < <(od -An -tu1 -j $((2 * r)) -N 2 "$tmp")
+			want=$((b0 | b1 << 8))
 			got=$(otp_row_value -e "$(printf '0x%x' $((DSK_ROW + r)))")
 			# picotool prints the whole 24-bit row (data plus ECC bits) for otp get, compare the 16 data bits
 			[ -n "$got" ] && [ $((got & 0xffff)) -eq "$want" ] || die "read-back mismatch at row $(printf '0x%x' $((DSK_ROW + r)))"
