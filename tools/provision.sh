@@ -77,7 +77,7 @@ otp_row_value() {
 	local out v
 	out=$("$PICOTOOL" otp get -n "$@" 2>&1) || die "picotool could not read OTP ($*): is the stick in BOOTSEL (hold BOOT while plugging in)?
 $out"
-	v=$(printf '%s\n' "$out" | sed -n 's/^VALUE \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
+	v=$(printf '%s\n' "$out" | sed -n 's/^ *VALUE \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
 	[ -n "$v" ] || die "picotool gave no value for OTP ($*):
 $out"
 	printf '%s\n' "$v"
@@ -296,7 +296,7 @@ cmd_verify() {
 	# the DSK must no longer be readable over PICOBOOT
 	if [ "$DRY" = 1 ]; then
 		run "$PICOTOOL" otp get -n -e "$DSK_ROW"
-	elif "$PICOTOOL" otp get -n -e "$DSK_ROW" 2>/dev/null | grep -q '^VALUE'; then
+	elif "$PICOTOOL" otp get -n -e "$DSK_ROW" 2>/dev/null | grep -q '^ *VALUE'; then
 		say "FAIL  DSK row $DSK_ROW is still readable by the bootloader (reset the stick? locks apply after reset)"
 		FAILS=$((FAILS + 1))
 	else
