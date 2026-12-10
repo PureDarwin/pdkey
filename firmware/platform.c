@@ -170,6 +170,12 @@ static int ctr_burn(void *ctx)
 	return -1; /* exhausted */
 }
 
+static uint8_t stepping(void *ctx)
+{
+	(void)ctx;
+	return rp2350_chip_version(); /* 2 = A2, 4 = A4 */
+}
+
 static uint32_t now_ms(void *ctx)
 {
 	(void)ctx;
@@ -322,6 +328,7 @@ const pdkey_platform pdkey_rp2350_platform = {
 	.now_ms = now_ms,
 	.ctr_read = ctr_read,
 	.ctr_burn = ctr_burn,
+	.stepping = stepping,
 };
 
 void pdkey_platform_setup(void)
