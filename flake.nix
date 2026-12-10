@@ -19,6 +19,24 @@
     let
       pkgs = (if system == "x86_64-darwin" then nixpkgs-x86_64-darwin else nixpkgs).legacyPackages.${system};
       isLinux = pkgs.stdenv.hostPlatform.isLinux;
+      # pkcs11-provider before 1.3.0 cuts every PIN, also a PIN file, to 32
+      # characters, too short for a 6-word passphrase. nixpkgs 26.05 (Intel
+      # Macs) has 1.2.0, so build 1.3.0 there.
+      pkcs11-provider =
+        if lib.versionOlder pkgs.pkcs11-provider.version "1.3.0" then
+          pkgs.pkcs11-provider.overrideAttrs (_: {
+            version = "1.3.0";
+            # one upstream softokn test (hkdf) fails on macOS with 26.05 (exit
+            # 127, a missing tool); the pdkey checks below exercise the provider
+            doCheck = false;
+            src = pkgs.fetchFromGitHub {
+              owner = "openssl-projects";
+              repo = "pkcs11-provider";
+              rev = "v1.3.0";
+              hash = "sha256-//sVGWSXCRc7zimD78ykoyJ0gQk/LFrdf+A6yKJkxGs=";
+            };
+          })
+        else pkgs.pkcs11-provider;
 
       # Vendored crypto, fetched not copied.
       monocypher = pkgs.fetchFromGitHub {
@@ -179,19 +197,19 @@
             ./test_pkcs11 ${hostSim}/lib/pdkey-pkcs11.so ${hostSim}/bin/pdkey $PDKEY_SIM_CLOCK "$P" passphrase
           )
           bash tests/run-multi.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
-            ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}
+            ${pkcs11-provider}/lib/ossl-modules/pkcs11${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}
           ${lib.optionalString isLinux ''
           export PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign
           export PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi
           ''}
           bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
-            ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}
+            ${pkcs11-provider}/lib/ossl-modules/pkcs11${pkgs.stdenv.hostPlatform.extensions.sharedLibrary}
         '';
         installPhase = "touch $out";
       };
     in
       {
-        inherit core host hostTests;
+        inherit core host hostTests pkcs11-provider;
         firmwares = {
           inherit firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22
             firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22
@@ -205,6 +223,8 @@
         {
           inherit (p) core;
           pdkey-host = p.host;
+          # the pkcs11-provider the tests use (1.3.0 or newer, see above)
+          inherit (p) pkcs11-provider;
           default = p.host;
         }
         // lib.optionalAttrs (system == "x86_64-linux") (p.firmwares // { default = p.firmwares.firmware; }));
