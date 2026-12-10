@@ -332,3 +332,16 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
 34. INIT on an initialised device: the device still answers BAD_REQUEST
     (decision 7). The CLI checks STATUS first and prints "already
     initialised, use changepin or wipe it".
+35. Several sticks: the host enumerates every pdkey (VID:PID) and selects
+    by serial, the 16 hex digits of the RP2350 unique id (iSerial, equal to
+    the STATUS serial bytes in hex, compared case-insensitively). Order: an
+    explicit serial (CLI --serial), else PDKEY_SERIAL, else the only stick
+    present. With two or more and no serial, the host fails with
+    PDKEY_E_AMBIGUOUS and lists serial and stepping per stick; it never
+    picks one. `pdkey list` shows all sticks. The PKCS#11 module has one slot
+    per stick, slot IDs bound to a serial for the life of the process
+    (C_GetSlotList rescans, an unplugged stick keeps its slot as "token not
+    present"). The token label is "pdkey" for all, so URIs must carry
+    serial=. The sim takes PDKEY_SIM_FLASH=a:b for two sticks (serials
+    SIMPDKEY, SIMPDK01). Its single core is reloaded on a switch, and an
+    unlock is carried over by replaying that stick's last UNLOCK frame.

@@ -261,6 +261,38 @@ primary and an **A2** as the backup.
   entry. (This replaces the "keep an offline copy" advice below for this
   setup: the owner chose two sticks instead of key files.)
 
+### Working with both sticks plugged in
+
+- **`pdkey list`** shows every stick: serial (the RP2350 unique id, 16 hex
+  digits), chip stepping, initialised, provisioned, key slots.
+- **Choosing a stick:** with more than one stick plugged in, every `pdkey`
+  command needs `--serial <hex>` or `PDKEY_SERIAL=<hex>` in the
+  environment. Without one it stops and lists the sticks; it never picks
+  one silently. With exactly one stick plugged in, no serial is needed.
+- **PKCS#11:** the module shows one slot per stick. All tokens are labelled
+  `pdkey`, and the token serial is the stick's serial. A URI with only
+  `token=pdkey` matches both sticks, and a tool may then pick either one.
+  Always put the serial in the URI:
+
+      pkcs11:token=pdkey;serial=<hex>;object=pdkey%20secure%20boot%20rsa2048;type=private
+
+  PureDarwin's `tools/release/tag-release.sh` must do the same.
+
+### Passphrases and pkcs11-provider
+
+pkcs11-provider caps a PIN typed at its interactive prompt at 32 characters
+(MAX_PIN_LENGTH in its session.c). A 6-word passphrase is longer than that.
+`pkcs11-module-token-pin = file:<path>` accepts up to 256 characters, so
+use a PIN file in RAM and remove it afterwards, as tag-release.sh does:
+
+    read -rs PW; printf '%s' "$PW" > /dev/shm/pdkey.pin; unset PW   # bash
+    read -rs "PW?passphrase: "; printf '%s' "$PW" > /dev/shm/pdkey.pin; unset PW   # zsh
+    chmod 600 /dev/shm/pdkey.pin
+    # ... openssl / systemd-sbsign with pkcs11-module-token-pin = file:/dev/shm/pdkey.pin
+    rm -f /dev/shm/pdkey.pin
+
+zsh's `read` has no `-p`. Use `read -rs "PW?prompt: "` there.
+
 ## Release key setup
 
 Generate the keys on the offline machine and import them, rather than using
@@ -297,7 +329,8 @@ Use an `openssl.cnf` like the one in `tests/run-tools.sh`, with
 `pkcs11-module-path` set to `pdkey-pkcs11.so`:
 
     export OPENSSL_CONF=pdkey-openssl.cnf
-    KEY="pkcs11:token=pdkey;object=pdkey%20secure%20boot%20rsa2048;type=private"
+    SERIAL=<serial from pdkey list>
+    KEY="pkcs11:token=pdkey;serial=$SERIAL;object=pdkey%20secure%20boot%20rsa2048;type=private"
     openssl req -new -x509 -key "$KEY" -sha256 -days 3650 \
         -subj "/CN=PureDarwin Secure Boot" -out PUREDARWIN.pem
     openssl x509 -in PUREDARWIN.pem -outform DER -out PUREDARWIN.cer
