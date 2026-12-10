@@ -95,6 +95,7 @@ int main(void)
 
 	for (;;) {
 		tud_task();
+		pdkey_core_poll();
 		if (usb_lost) {
 			usb_lost = false;
 			pdkey_core_reset();

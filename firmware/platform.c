@@ -34,6 +34,23 @@
 #define PDKEY_OTP_DSK_ROW 0xC00u
 #endif
 
+/*
+ * OTP PIN-attempt counter: a thermometer code over raw (non-ECC) rows,
+ * 24 bits per row, burnt one bit per PIN attempt. Pages 49..56, rows
+ * 0xC40..0xE3F: 512 rows = 12288 attempts over the device's life. The
+ * firmware writes OTP for this purpose only, and only once the DSK is in
+ * OTP (provisioned); development boards never burn it.
+ */
+#ifndef PDKEY_OTP_CTR_ROW
+#define PDKEY_OTP_CTR_ROW  0xC40u
+#endif
+#ifndef PDKEY_OTP_CTR_ROWS
+#define PDKEY_OTP_CTR_ROWS 512u
+#endif
+#define OTP_ROW_BITS 24u
+
+static bool dsk_in_otp;
+
 #ifdef PICO_DEFAULT_LED_PIN
 #define LED_PIN PICO_DEFAULT_LED_PIN
 #endif
@@ -99,7 +116,64 @@ static int otp_dsk(void *ctx, uint8_t dsk[32])
 		return 0; /* blank OTP: development device */
 	memcpy(dsk, buf, 32);
 	crypto_wipe(buf, sizeof(buf));
+	dsk_in_otp = true;
 	return 1;
+}
+
+static int otp_raw_read(uint32_t row, uint32_t *val)
+{
+	otp_cmd_t cmd;
+
+	cmd.flags = row & OTP_CMD_ROW_BITS;
+	if (rom_func_otp_access((uint8_t *)val, 4, cmd) != BOOTROM_OK)
+		return -1;
+	*val &= 0xFFFFFFu;
+	return 0;
+}
+
+static int ctr_read(void *ctx, uint32_t *count, uint32_t *max)
+{
+	uint32_t r, v, n = 0;
+
+	(void)ctx;
+	if (!dsk_in_otp)
+		return 0;
+	for (r = 0; r < PDKEY_OTP_CTR_ROWS; r++) {
+		if (otp_raw_read(PDKEY_OTP_CTR_ROW + r, &v) != 0)
+			return -1;
+		n += (uint32_t)__builtin_popcount(v);
+	}
+	*count = n;
+	*max = PDKEY_OTP_CTR_ROWS * OTP_ROW_BITS;
+	return 1;
+}
+
+static int ctr_burn(void *ctx)
+{
+	otp_cmd_t cmd;
+	uint32_t r, v, nv;
+
+	(void)ctx;
+	if (!dsk_in_otp)
+		return -1;
+	for (r = 0; r < PDKEY_OTP_CTR_ROWS; r++) {
+		if (otp_raw_read(PDKEY_OTP_CTR_ROW + r, &v) != 0)
+			return -1;
+		if (v == 0xFFFFFFu)
+			continue;
+		nv = v | (~v & (v + 1u)); /* set the lowest clear bit */
+		cmd.flags = ((PDKEY_OTP_CTR_ROW + r) & OTP_CMD_ROW_BITS) | OTP_CMD_WRITE_BITS;
+		if (rom_func_otp_access((uint8_t *)&nv, 4, cmd) != BOOTROM_OK)
+			return -1;
+		return 0; /* the core re-reads the count to verify */
+	}
+	return -1; /* exhausted */
+}
+
+static uint32_t now_ms(void *ctx)
+{
+	(void)ctx;
+	return to_ms_since_boot(get_absolute_time());
 }
 
 /* ---- RNG ---------------------------------------------------------------- */
@@ -245,6 +319,9 @@ const pdkey_platform pdkey_rp2350_platform = {
 	.otp_dsk = otp_dsk,
 	.presence = presence,
 	.serial = serial,
+	.now_ms = now_ms,
+	.ctr_read = ctr_read,
+	.ctr_burn = ctr_burn,
 };
 
 void pdkey_platform_setup(void)
