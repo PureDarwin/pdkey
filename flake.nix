@@ -56,8 +56,9 @@
         passthru = { inherit monocypher mbedtls; };
       };
 
-      firmware = pkgs.stdenv.mkDerivation {
-        pname = "pdkey-firmware";
+      # led: "gpio" (board LED), "ws2812" (RGB LED on ledPin) or "none".
+      mkFirmware = { suffix ? "", led ? "gpio", ledPin ? "" }: pkgs.stdenv.mkDerivation {
+        pname = "pdkey-firmware${suffix}";
         version = "0.1";
         src = lib.fileset.toSource {
           root = ./.;
@@ -73,6 +74,7 @@
             -DPICO_TOOLCHAIN_PATH=${pkgs.gcc-arm-embedded} \
             -DPICO_TINYUSB_PATH=${tinyusb} \
             -Dpicotool_DIR=${pkgs.picotool}/lib/cmake/picotool \
+            -DPDKEY_LED=${led} -DPDKEY_LED_PIN=${ledPin} \
             ${lib.concatStringsSep " " cryptoFlags}
           cmake --build build -j $NIX_BUILD_CORES
           runHook postBuild
@@ -84,6 +86,10 @@
         '';
         dontFixup = true;
       };
+
+      firmware = mkFirmware { };
+      firmware-ws2812-gpio16 = mkFirmware { suffix = "-ws2812-gpio16"; led = "ws2812"; ledPin = "16"; };
+      firmware-ws2812-gpio22 = mkFirmware { suffix = "-ws2812-gpio22"; led = "ws2812"; ledPin = "22"; };
 
       # Host tools (USB transport only). This is what gets installed.
       host = pkgs.stdenv.mkDerivation {
@@ -110,7 +116,7 @@
         version = "0.1";
         src = lib.fileset.toSource {
           root = ./.;
-          fileset = lib.fileset.unions [ ./host/libpdkey.h ./tests ];
+          fileset = lib.fileset.unions [ ./host/libpdkey.h ./host/pkcs11_min.h ./tests ];
         };
         nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl pkgs.sbsigntool ];
         buildInputs = [ pkgs.openssl pkgs.libusb1 ];
@@ -118,10 +124,20 @@
           cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_host tests/test_host.c \
             ${hostSim}/lib/libpdkey.a -L${corePic}/lib -lpdkey_sim -lpdkey_core -lpdkey_crypto \
             $(pkg-config --libs libusb-1.0 libcrypto)
+          cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_pkcs11 tests/test_pkcs11.c -ldl
         '';
         doCheck = true;
         checkPhase = ''
           ./test_host
+          (
+            export PDKEY_SIM=1 PDKEY_SIM_FLASH=$TMPDIR/p11.flash PDKEY_SIM_CLOCK=$TMPDIR/p11.clock
+            P="pkcs11 test passphrase, long"
+            echo 0 > $PDKEY_SIM_CLOCK
+            printf '%s\n' "$P" > $TMPDIR/p11.pin
+            ${hostSim}/bin/pdkey --pin-fd 3 init 3<$TMPDIR/p11.pin
+            ${hostSim}/bin/pdkey --pin-fd 3 genkey 0 3<$TMPDIR/p11.pin >/dev/null
+            ./test_pkcs11 ${hostSim}/lib/pdkey-pkcs11.so ${hostSim}/bin/pdkey $PDKEY_SIM_CLOCK "$P"
+          )
           PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign \
           PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi \
           bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
@@ -132,7 +148,7 @@
     in
     {
       packages.${system} = {
-        inherit core firmware;
+        inherit core firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22;
         pdkey-host = host;
         default = firmware;
       };
