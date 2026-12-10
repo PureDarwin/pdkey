@@ -21,7 +21,7 @@ extern "C" {
 #define PDKEY_MAGIC          0x50u
 #define PDKEY_VERSION        1u
 #define PDKEY_HDR_LEN        8u
-#define PDKEY_MAX_PAYLOAD    1024u
+#define PDKEY_MAX_PAYLOAD    2048u /* PROTOCOL.md said 1024, see Decisions */
 #define PDKEY_MAX_FRAME      (PDKEY_HDR_LEN + PDKEY_MAX_PAYLOAD)
 
 #define PDKEY_FW_VERSION     0x0100u
@@ -109,8 +109,8 @@ void pdkey_core_reset(void);
  * Handle one request frame (`len` bytes at `req`), write one response frame
  * to `resp` (capacity `cap`, PDKEY_MAX_FRAME is always enough). Returns the
  * response frame length, or 0 if nothing could be written (cap too small).
- * Frames with bad magic/version/crc/length get a BAD_REQUEST or BAD_LENGTH
- * response with the request's cmd byte echoed where it could be read.
+ * Frames with bad magic/version/flags/crc get a BAD_REQUEST response, a
+ * length mismatch gets BAD_LENGTH, both with an empty payload.
  * Response frames carry the status in the cmd byte position.
  */
 size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t cap);
