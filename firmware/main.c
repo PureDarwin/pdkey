@@ -12,8 +12,10 @@
 #include "pdkey_core.h"
 #include "platform.h"
 #include "led.h"
+#include "monocypher.h"
 
 #define RX_IDLE_TIMEOUT_MS 1000u
+#define TX_TIMEOUT_MS      2000u /* host not reading: drop the reply, lock */
 
 static uint8_t rx[PDKEY_MAX_FRAME];
 static uint8_t tx[PDKEY_MAX_FRAME];
@@ -25,19 +27,32 @@ void tud_umount_cb(void) { usb_lost = true; }
 void tud_suspend_cb(bool remote_wakeup_en) { (void)remote_wakeup_en; usb_lost = true; }
 void tud_mount_cb(void) { usb_lost = true; } /* a (re)configuration starts locked */
 
+/*
+ * Send one response frame. The host has TX_TIMEOUT_MS to make room; if it
+ * does not read, the reply is dropped and the device locks (a transport
+ * failure must not leave it unlocked). USB and the auto-lock timers keep
+ * running while we wait.
+ */
 static void send_frame(const uint8_t *buf, size_t len)
 {
 	size_t sent = 0;
+	absolute_time_t deadline = make_timeout_time_ms(TX_TIMEOUT_MS);
 
 	while (sent < len) {
 		uint32_t room, n;
 
 		tud_task();
+		pdkey_core_poll();
 		if (!tud_vendor_mounted())
 			return;
 		room = tud_vendor_write_available();
-		if (!room)
+		if (!room) {
+			if (time_reached(deadline)) {
+				pdkey_core_reset();
+				return;
+			}
 			continue;
+		}
 		n = (uint32_t)(len - sent);
 		if (n > room)
 			n = room;
@@ -46,9 +61,16 @@ static void send_frame(const uint8_t *buf, size_t len)
 	}
 }
 
+/* rx can hold a passphrase or a private key, tx a public key or signature */
+static void wipe_rx(void)
+{
+	crypto_wipe(rx, sizeof(rx));
+	rx_len = 0;
+}
+
 static void drop_rx(void)
 {
-	rx_len = 0;
+	wipe_rx();
 	tud_vendor_read_flush();
 }
 
@@ -60,7 +82,7 @@ static void poll_rx(void)
 	avail = tud_vendor_available();
 	if (!avail) {
 		if (rx_len && time_reached(rx_deadline))
-			rx_len = 0; /* stale partial frame */
+			wipe_rx(); /* stale partial frame */
 		return;
 	}
 	if (rx_len >= 6)
@@ -84,18 +106,22 @@ static void poll_rx(void)
 		return;
 	{
 		size_t r = pdkey_core_handle(rx, rx_len, tx, sizeof(tx));
-		rx_len = 0;
+		uint8_t cmd = rx[2], status = r >= PDKEY_HDR_LEN ? tx[2] : PDKEY_INTERNAL;
+
+		wipe_rx();
+		send_frame(tx, r);
+		crypto_wipe(tx, sizeof(tx));
 		/* red for a refused passphrase (the button cues are in platform.c) */
-		if (r >= PDKEY_HDR_LEN && (tx[2] == PDKEY_BAD_PIN || tx[2] == PDKEY_WIPED)) {
-			send_frame(tx, r);
+		if (status == PDKEY_BAD_PIN || status == PDKEY_WIPED) {
 			led_flash(LED_RED, 800);
 			return;
 		}
-		send_frame(tx, r);
 #if PDKEY_PRESENCE_MODE == PDKEY_PRESENCE_PASSPHRASE
 		/* no button in this mode: a short green flash shows each signature */
-		if (r >= PDKEY_HDR_LEN && rx[2] == PDKEY_CMD_SIGN && tx[2] == PDKEY_OK)
+		if (cmd == PDKEY_CMD_SIGN && status == PDKEY_OK)
 			led_flash(LED_GREEN, 150);
+#else
+		(void)cmd;
 #endif
 	}
 }
