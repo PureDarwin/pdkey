@@ -312,3 +312,23 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     accept 20 (chip unknown) or more. The CLI warns on `status` and `init`
     when the stepping is below 4: "A2 stepping: OTP can be read with a
     glitch attack, the passphrase is the main protection."
+32. Status LED is a build option: PDKEY_LED=gpio|ws2812|none, PDKEY_LED_PIN.
+    The WS2812 is driven by PIO (program from pico-examples, BSD-3), GRB at
+    low brightness. Cues: blinking blue while waiting for BOOT, green flash
+    when a press is accepted, red after a timeout, a wrong passphrase or a
+    wipe. Flake packages: firmware (board LED), firmware-ws2812-gpio16 and
+    firmware-ws2812-gpio22. No CYW43 support: no LED on a Pico 2 W.
+33. Host: the PKCS#11 module opens and claims the USB device per operation
+    and releases it right after (retrying for up to 2 s while another
+    process holds it), so the CLI, ssh-agent and OpenSSL can take turns. The
+    login state stays in the module. A LOCKED reply (auto-lock) maps to
+    CKR_USER_NOT_LOGGED_IN and clears the module's login. On C_Sign the
+    module prints "pdkey: press the BOOT button on the stick" to /dev/tty
+    if there is one (never the host's stdout/stderr) and starts notify-send
+    if it is on PATH and a display is set. The sim transport mimics the
+    claim with a flock on <flash>.lock and keeps the core alive across
+    opens in one process; PDKEY_SIM_REPLUG=1 simulates a replug and
+    PDKEY_SIM_CLOCK=<file> drives the sim clock.
+34. INIT on an initialised device: the device still answers BAD_REQUEST
+    (decision 7). The CLI checks STATUS first and prints "already
+    initialised, use changepin or wipe it".

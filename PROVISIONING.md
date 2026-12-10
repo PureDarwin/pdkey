@@ -7,6 +7,30 @@ with `tools/provision.sh`. Nothing here runs in the nix build or the tests.
 Steps marked IRREVERSIBLE burn OTP. OTP bits never clear again. A mistake
 there can only be fixed by using a new stick.
 
+## Which firmware to flash (LED)
+
+The firmware shows its state on an LED:
+- blinking blue: waiting for the BOOT button
+- green flash: button press accepted
+- red: refused (wrong passphrase, wipe) or no press within 10 s
+
+Pick the build that matches the board:
+
+| nix package | LED |
+|-------------|-----|
+| `.#firmware` | plain LED on the board's default pin (Pico 2) |
+| `.#firmware-ws2812-gpio16` | WS2812 RGB LED on GPIO16 |
+| `.#firmware-ws2812-gpio22` | WS2812 RGB LED on GPIO22 |
+
+The "RP2350 USB" stick has a WS2812 on GPIO16 or GPIO22 (the silkscreen
+near the LED may say 22). Flash both in development mode and keep the one
+that lights up blue while `pdkey genkey` waits for the button. If the
+colours look swapped, the LED is RGB-ordered rather than GRB; the cues still
+differ by colour. Other boards: `cmake -DPDKEY_LED=ws2812|gpio|none
+-DPDKEY_LED_PIN=<n>`. The Pico 2 W's LED hangs off the CYW43 Wi-Fi chip,
+which pdkey does not drive, so on a Pico 2 W there is no LED cue at all:
+watch for the host prompt instead.
+
 ## Before you start
 
 - **Have a second stick.** Rehearse the full procedure on it first, including
@@ -295,6 +319,36 @@ Put these in PureDarwin's `tools/release/release-key.pub` and
 `ssh-keygen -Y sign -n puredarwin-release` through ssh-agent with the PKCS#11
 module (`ssh-add -s pdkey-pkcs11.so`). To check a release:
 `ssh-keygen -Y verify -f allowed_signers -I release@puredarwin.org -n puredarwin-release`.
+
+## Day-to-day use with ssh-agent and OpenSSL
+
+- **Every signature needs a press of BOOT within 10 s.** The PKCS#11 module
+  prints "pdkey: press the BOOT button on the stick" on the terminal
+  (`/dev/tty`) when there is one. If `notify-send` is installed and a
+  desktop session is visible, it also pops up a notification. ssh-agent
+  runs without a terminal, so with ssh-agent watch the LED. A missed press
+  fails the signature (CKR_FUNCTION_CANCELED).
+- **ssh-agent only loads PKCS#11 modules from /usr/lib\* by default.** On
+  NixOS the module is in /nix/store, so start the agent with an allow-list:
+
+      eval "$(ssh-agent -P '/nix/store/*')"
+      ssh-add -s "$(nix build --print-out-paths .#pdkey-host)/lib/pdkey-pkcs11.so"
+
+- **The module takes the stick only for each operation.** The `pdkey` CLI,
+  ssh-agent and OpenSSL can use it in turn while the agent has the module
+  loaded.
+- **The stick locks itself** after 5 minutes without a signature, and 30
+  minutes after the unlock in any case. ssh-agent cannot ask for the
+  passphrase again, so signing then fails. Reload the key:
+
+      ssh-add -e "$(nix build --print-out-paths .#pdkey-host)/lib/pdkey-pkcs11.so"
+      ssh-add -s "$(nix build --print-out-paths .#pdkey-host)/lib/pdkey-pkcs11.so"
+
+  OpenSSL with pkcs11-provider logs in again by itself, because the module
+  reports the lock as CKR_USER_NOT_LOGGED_IN.
+- **`pdkey init` on a stick that is already set up** stops with "already
+  initialised". Use `pdkey changepin`, or wipe the stick with 5 wrong
+  passphrases.
 
 ## OTP map used by pdkey
 
