@@ -5,7 +5,9 @@
  *    in another process works while the module is loaded and logged in;
  *  - a LOCKED reply after the stick's auto-lock comes back as
  *    CKR_USER_NOT_LOGGED_IN, and a new C_Login recovers.
- * Usage: test_pkcs11 <module.so> <pdkey CLI> <clock file> <passphrase>
+ * Usage: test_pkcs11 <module.so> <pdkey CLI> <clock file> <passphrase> [passphrase-mode]
+ * With a 5th argument the sim runs the passphrase-mode firmware: the module
+ * must unlock before every C_Sign.
  * Expects PDKEY_SIM=1, PDKEY_SIM_FLASH and PDKEY_SIM_CLOCK in the env and an
  * initialised sim with an Ed25519 key in slot 0.
  */
@@ -40,7 +42,7 @@ static CK_RV sign(CK_FUNCTION_LIST_PTR f, CK_SESSION_HANDLE s)
 
 int main(int argc, char **argv)
 {
-	if (argc != 5) {
+	if (argc != 5 && argc != 6) {
 		fprintf(stderr, "usage: %s module cli clockfile passphrase\n", argv[0]);
 		return 2;
 	}
@@ -59,6 +61,23 @@ int main(int argc, char **argv)
 	CHECK(f->C_OpenSession(0, CKF_SERIAL_SESSION, NULL, NULL, &s) == CKR_OK);
 	CHECK(f->C_Login(s, CKU_USER, (CK_UTF8CHAR_PTR)pass, strlen(pass)) == CKR_OK);
 	CHECK(sign(f, s) == CKR_OK);
+
+	if (argc == 6) {
+		/* one operation per unlock: the module re-unlocks for each C_Sign */
+		CHECK(sign(f, s) == CKR_OK);
+		CHECK(sign(f, s) == CKR_OK);
+		set_clock(clock, 10000); /* past the 5 s window of the last unlock */
+		CHECK(sign(f, s) == CKR_OK);
+		snprintf(cmd, sizeof(cmd), "'%s' status | grep -q 'unlocked:     no'", argv[2]);
+		CHECK(system(cmd) == 0); /* locked again right after the signature */
+		CHECK(f->C_Logout(s) == CKR_OK);
+		CHECK(sign(f, s) == CKR_USER_NOT_LOGGED_IN); /* PIN forgotten at logout */
+		printf("PASS passphrase mode: module unlocks before every C_Sign\n");
+		CHECK(f->C_CloseSession(s) == CKR_OK);
+		CHECK(f->C_Finalize(NULL) == CKR_OK);
+		printf("test_pkcs11 (passphrase mode): %s\n", fails ? "FAILED" : "all passed");
+		return fails ? 1 : 0;
+	}
 
 	/* the CLI in another process gets the device while we stay logged in */
 	snprintf(cmd, sizeof(cmd), "'%s' status >/dev/null", argv[2]);

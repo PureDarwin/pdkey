@@ -15,6 +15,8 @@
  *   process changed the flash meanwhile; a new process starts locked.
  *   Without the variable the flash lives in RAM only.
  * PDKEY_SIM_PRESENCE=0: the button is never pressed (CONFIRM_TIMEOUT).
+ * PDKEY_SIM_PRESENCE_MODE=passphrase: simulate the passphrase-mode firmware
+ *   (one key operation per unlock, no button).
  * PDKEY_SIM_REPLUG=1: this open simulates unplugging and replugging (locks).
  * Several sticks in one process: the single core is reloaded on a switch,
  * and an unlock is carried over by replaying the stick's UNLOCK frame.
@@ -230,6 +232,9 @@ int pdkey_transport_sim_open(struct pdkey_transport *t, const char *serial)
 	memcpy(c->sim.serial, sticks[idx].ser, 8);
 	const char *p = getenv("PDKEY_SIM_PRESENCE");
 	c->sim.presence_answer = !(p && strcmp(p, "0") == 0);
+	const char *pm = getenv("PDKEY_SIM_PRESENCE_MODE");
+	c->sim.plat.presence_mode = pm && strcmp(pm, "passphrase") == 0 ? PDKEY_PRESENCE_PASSPHRASE
+	                                                                 : PDKEY_PRESENCE_BUTTON;
 	c->lock_fd = -1;
 	int reload = !c->core_ready || cur != idx;
 	int replay = c->core_ready && cur != idx; /* switch between sticks */

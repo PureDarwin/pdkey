@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -57,7 +58,16 @@ struct token {
 	int have_pub[2];
 	struct pdkey_pubkey pubs[2];
 	int logged_in;
+	/*
+	 * Passphrase-mode sticks allow one key operation per UNLOCK, so the
+	 * module keeps the C_Login PIN (in mlock'ed memory, never on disk) for
+	 * as long as the login lasts and unlocks right before each C_Sign.
+	 */
+	size_t pin_len;
 };
+
+static char pin_mem[PDKEY_MAX_STICKS][PDKEY_PIN_MAX];
+static int pin_mem_locked;
 
 static struct pdkey_dev *dev;
 static struct token tok[MAX_TOKENS];
@@ -100,12 +110,21 @@ static void dev_put(void)
 	dev = NULL;
 }
 
+static void forget_pin(struct token *t)
+{
+	if (!t)
+		return;
+	pdkey_wipe(pin_mem[t - tok], sizeof(pin_mem[0]));
+	t->pin_len = 0;
+}
+
 static void drop_device(void)
 {
 	dev_put();
 	if (cur) {
 		cur->have_pub[0] = cur->have_pub[1] = 0;
 		cur->logged_in = 0;
+		forget_pin(cur);
 	}
 }
 
@@ -392,6 +411,10 @@ static CK_RV C_Initialize(CK_VOID_PTR args)
 		memset(tok, 0, sizeof(tok));
 		ntok = 0;
 		cur = NULL;
+		if (!pin_mem_locked && mlock(pin_mem, sizeof(pin_mem)) == 0) {
+			madvise(pin_mem, sizeof(pin_mem), MADV_DONTDUMP);
+			pin_mem_locked = 1;
+		}
 	}
 	pthread_mutex_unlock(&lock);
 	return rv;
@@ -408,6 +431,9 @@ static CK_RV C_Finalize(CK_VOID_PTR r)
 	else {
 		dev_put();
 		memset(sessions, 0, sizeof(sessions));
+		pdkey_wipe(pin_mem, sizeof(pin_mem));
+		for (int t = 0; t < ntok; t++)
+			tok[t].pin_len = 0;
 		cur = NULL;
 		initialised = 0;
 	}
@@ -640,6 +666,7 @@ static void logout_device(void)
 		dev_put();
 	}
 	cur->logged_in = 0;
+	forget_pin(cur);
 }
 
 static CK_RV C_CloseSession(CK_SESSION_HANDLE h)
@@ -718,8 +745,19 @@ static CK_RV C_Login(CK_SESSION_HANDLE h, CK_USER_TYPE ut, CK_UTF8CHAR_PTR pin, 
 	} else if (dev_get()) {
 		rv = CKR_DEVICE_REMOVED;
 	} else {
+		struct pdkey_status_info s;
+		int one_op = pdkey_get_status(dev, &s) == 0 &&
+		             s.presence_mode == PDKEY_PRESENCE_PASSPHRASE;
 		rv = map_rc(pdkey_unlock(dev, (const char *)pin, len));
 		dev_put();
+		if (rv == CKR_OK && one_op) {
+			if (!pin_mem_locked) {
+				rv = CKR_HOST_MEMORY; /* never keep a PIN in swappable memory */
+			} else {
+				memcpy(pin_mem[cur - tok], pin, len);
+				cur->pin_len = len;
+			}
+		}
 		if (rv == CKR_OK)
 			cur->logged_in = 1;
 	}
@@ -957,8 +995,21 @@ static CK_RV C_Sign(CK_SESSION_HANDLE h, CK_BYTE_PTR data, CK_ULONG len, CK_BYTE
 		goto out;
 	}
 	size_t n;
-	pid_t note = prompt_presence();
-	int rc = pdkey_sign(dev, slot, data, len, sig, *sig_len, &n);
+	int rc = 0;
+	pid_t note = -1;
+	if (cur->pin_len) {
+		/* passphrase mode: this unlock allows exactly this signature */
+		rc = pdkey_unlock(dev, pin_mem[cur - tok], cur->pin_len);
+		if (rc == PDKEY_BAD_PIN || rc == PDKEY_WIPED) {
+			forget_pin(cur); /* changed elsewhere: do not burn more tries */
+			cur->logged_in = 0;
+			rc = rc == PDKEY_WIPED ? rc : PDKEY_LOCKED;
+		}
+	} else {
+		note = prompt_presence();
+	}
+	if (rc == 0)
+		rc = pdkey_sign(dev, slot, data, len, sig, *sig_len, &n);
 	dev_put();
 	if (note > 0)
 		waitpid(note, NULL, 0);

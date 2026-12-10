@@ -239,6 +239,7 @@ int pdkey_get_status(struct pdkey_dev *d, struct pdkey_status_info *st)
 	st->lock_in_s = (uint16_t)(b[16] | (b[17] << 8));
 	st->attempts_left = (uint16_t)(b[18] | (b[19] << 8));
 	st->chip_stepping = n > 20 ? b[20] : 0xFF;
+	st->presence_mode = n > 21 ? b[21] : PDKEY_PRESENCE_BUTTON;
 	return 0;
 }
 

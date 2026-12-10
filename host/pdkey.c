@@ -196,10 +196,33 @@ static int load_rsa_priv(const uint8_t *in, size_t n, uint8_t *out, size_t cap)
 	return r;
 }
 
-/* Runs a command that needs the device unlocked. Asks for the PIN once on LOCKED. */
+/*
+ * Runs a command that needs the device unlocked. Button mode: try, and ask
+ * for the passphrase once on LOCKED. Passphrase mode (one operation per
+ * unlock): ask and unlock right before.
+ */
+static int one_op_mode = -1;
+static int presence_is_passphrase(struct pdkey_dev *d)
+{
+	if (one_op_mode < 0) {
+		struct pdkey_status_info st;
+		one_op_mode = pdkey_get_status(d, &st) == 0 &&
+		              st.presence_mode == PDKEY_PRESENCE_PASSPHRASE;
+	}
+	return one_op_mode;
+}
+
+static void press_hint(struct pdkey_dev *d)
+{
+	if (!presence_is_passphrase(d))
+		fprintf(stderr, "Press the BOOT button on the stick.\n");
+}
+
 #define WITH_UNLOCK(d, expr)                         \
 	({                                           \
-		int _rc = (expr);                    \
+		int _rc = presence_is_passphrase(d) ? do_unlock(d) : 0; \
+		if (_rc == 0)                        \
+			_rc = (expr);                \
 		if (_rc == PDKEY_LOCKED) {           \
 			_rc = do_unlock(d);          \
 			if (_rc == 0)                \
@@ -319,6 +342,9 @@ int main(int argc, char **argv)
 			else
 				printf("unlocked:     no\n");
 			printf("tries left:   %u\n", st.tries_left);
+			printf("presence:     %s\n", st.presence_mode == PDKEY_PRESENCE_PASSPHRASE
+			                                  ? "passphrase (one operation per unlock)"
+			                                  : "button");
 			if (st.chip_stepping == 0xFF)
 				printf("chip:         none (simulator)\n");
 			else
@@ -363,7 +389,7 @@ int main(int argc, char **argv)
 		if (ol < 0 || nl < 0) {
 			rc = PDKEY_E_ARG;
 		} else {
-			fprintf(stderr, "Press the BOOT button on the stick.\n");
+			press_hint(d);
 			rc = pdkey_changepin(d, o, (size_t)ol, nw, (size_t)nl);
 		}
 		pdkey_wipe(o, sizeof(o));
@@ -376,7 +402,7 @@ int main(int argc, char **argv)
 		if (slot < 0) {
 			ret = 2;
 		} else if (cmd[0] == 'g') {
-			fprintf(stderr, "Press the BOOT button on the stick.\n");
+			press_hint(d);
 			rc = WITH_UNLOCK(d, pdkey_genkey(d, slot, &pub));
 			ret = report(rc, d);
 			if (!rc)
@@ -387,7 +413,7 @@ int main(int argc, char **argv)
 			if (!rc)
 				ret = print_pub(&pub);
 		} else {
-			fprintf(stderr, "Press the BOOT button on the stick.\n");
+			press_hint(d);
 			ret = report(WITH_UNLOCK(d, pdkey_delete(d, slot)), d);
 		}
 	} else if (strcmp(cmd, "import") == 0) {
@@ -414,7 +440,7 @@ int main(int argc, char **argv)
 			ret = 2;
 		} else {
 			struct pdkey_pubkey pub;
-			fprintf(stderr, "Press the BOOT button on the stick.\n");
+			press_hint(d);
 			rc = WITH_UNLOCK(d, pdkey_import(d, slot, key, (size_t)kl, &pub));
 			ret = report(rc, d);
 			if (!rc)

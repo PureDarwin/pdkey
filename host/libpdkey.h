@@ -18,6 +18,8 @@
 
 #define PDKEY_PIN_MIN 1   /* UNLOCK accepts any length */
 #define PDKEY_PASS_MIN 20 /* new passphrases (INIT, CHANGEPIN) */
+#define PDKEY_PRESENCE_BUTTON 0     /* BOOT press per key operation */
+#define PDKEY_PRESENCE_PASSPHRASE 1 /* one key operation per unlock, no button */
 #define PDKEY_PIN_MAX 64
 #define PDKEY_ED25519_MSG_MAX 1000
 
@@ -75,6 +77,7 @@ struct pdkey_status_info {
 	uint16_t lock_in_s;        /* seconds until auto-lock, 0 when locked */
 	uint16_t attempts_left;    /* lifetime PIN attempts left (OTP), 0xFFFF = no counter */
 	uint8_t chip_stepping;     /* RP2350 stepping: 2 = A2, 4 = A4, 0xFF = none (sim) */
+	uint8_t presence_mode;     /* PDKEY_PRESENCE_BUTTON or _PASSPHRASE */
 };
 
 struct pdkey_pubkey {
