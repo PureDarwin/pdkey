@@ -200,6 +200,43 @@ image with a lower version.
   Without that backup the release keys are gone, which is why keys are
   imported rather than generated on the stick (below).
 
+## Two sticks: A4 primary, A2 backup
+
+The owner keeps two sticks with the same keys: an RP2350 **A4** as the
+primary and an **A2** as the backup.
+
+- **Provision both the same way** (all steps above), with the same boot key.
+  The boot key itself (`bootkey.pem`) stays on
+  offline encrypted media and can never live on a stick.
+- **A2 caveat:** the A2 stepping is vulnerable to cheap glitch attacks (OTP
+  supply glitching, shown in the RP2350 hacking challenge). An attacker who
+  holds the A2 can likely bypass secure boot and read the OTP DSK. What is
+  left then is the passphrase against an offline Argon2i brute force, which is
+  why new passphrases must be at least 20 bytes: use 6 random words.
+  `pdkey status` and `pdkey init` print a warning on an A2.
+- **Import the same keys into both,** from files made on the offline desktop
+  in `/dev/shm` (RAM only), with swap off or only zram swap, so the key
+  files never reach a disk:
+
+      cd /dev/shm
+      head -c 32 /dev/urandom > release-ed25519.seed
+      openssl genrsa -traditional -out db-rsa.pem 2048
+      openssl rsa -in db-rsa.pem -traditional -outform DER -out db-rsa.der
+      # stick 1 (A4), then stick 2 (A2):
+      pdkey init; pdkey import 0 release-ed25519.seed; pdkey import 1 db-rsa.der
+      pdkey pubkey 0; pdkey pubkey 1            # both sticks must print the same
+      rm -f release-ed25519.seed db-rsa.pem db-rsa.der
+
+  Then reboot the offline desktop before it is ever connected to a network
+  again, so nothing of the keys survives in RAM.
+- **Storage:** the A4 is the stick in use; the A2 lives in a drawer.
+- **The A2 is a spare signer, not an archive.** There is no export command:
+  once the key files are deleted, the keys exist only inside the two sticks.
+  If both are lost, wiped or worn out, the release keys are gone and
+  PureDarwin needs a new Secure Boot certificate and a new allowed_signers
+  entry. (This replaces the "keep an offline copy" advice below for this
+  setup: the owner chose two sticks instead of key files.)
+
 ## Release key setup
 
 Generate the keys on the offline machine and import them, rather than using

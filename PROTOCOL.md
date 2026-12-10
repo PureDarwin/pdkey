@@ -86,7 +86,7 @@ the offline copy is the backup. There is no export command.
 
 | cmd  | name     | request payload                          | response payload |
 |------|----------|------------------------------------------|------------------|
-| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version, u16 lock_in_s, u16 pin_attempts_left_life (decisions 26, 27) |
+| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version, u16 lock_in_s, u16 pin_attempts_left_life, u8 chip_stepping (decisions 26, 27, 31) |
 | 0x02 | INIT     | u8 pin_len, pin                          | none. Only when not initialised: makes salt, sets the PIN |
 | 0x03 | UNLOCK   | u8 pin_len, pin                          | none |
 | 0x04 | LOCK     | none                                     | none |
@@ -287,3 +287,28 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     windows (OTP_DATA_BASE / OTP_DATA_RAW_BASE), which apply only the
     hardware LOCK_S, so the bootloader-only LOCK_BL lock cannot block it;
     counter bits are written with the bootrom OTP API.
+29. Passphrase length: a NEW passphrase (INIT, CHANGEPIN new) must be 20 to
+    64 bytes, else the new status 11 PIN_TOO_SHORT (checked before the
+    button press and before any try is spent). UNLOCK and the old
+    passphrase of CHANGEPIN accept any length 1..64 (0 is BAD_LENGTH), so a
+    wrong-length guess just counts as a wrong PIN and the rule is not
+    revealed there. The CLI refuses short new passphrases before sending and
+    recommends 6 random words. Reason: an A2-stepping backup stick may have
+    its OTP DSK read by glitching, leaving only the passphrase against an
+    offline Argon2i brute force.
+30. Argon2i time cost: 256 blocks (unchanged, RAM limit), 72 passes for new
+    seals (PDKEY_ARGON2_PASSES in core/pdkey_core.c, supersedes decision 4's
+    6). Estimate, not measured: the M33 build of Monocypher's block function
+    is about 8.5k instructions plus about 4.5k cycles of loads/stores and
+    block copies, about 13k cycles per 1 KiB block, 3.4M cycles per pass,
+    22.7 ms per pass at the firmware's 150 MHz, so about 1.6 s per UNLOCK
+    (expect 1.2 to 2.2 s). The blocks and passes are stored in the flash
+    record (record version 3), so a later change applies only to new seals
+    (INIT, CHANGEPIN) and never locks out existing records. The 10 s button
+    window and the auto-lock timers are separate clocks and unaffected; the
+    host's 300 s USB timeout covers it.
+31. STATUS byte 20, chip_stepping: rp2350_chip_version() on the device
+    (2 = A2, 4 = A4), 0xFF on the simulator. STATUS is 21 bytes; hosts
+    accept 20 (chip unknown) or more. The CLI warns on `status` and `init`
+    when the stepping is below 4: "A2 stepping: OTP can be read with a
+    glitch attack, the passphrase is the main protection."
