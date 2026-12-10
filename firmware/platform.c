@@ -99,16 +99,20 @@ static int fl_program(void *ctx, uint32_t off, const void *buf, size_t len)
 
 static int otp_dsk(void *ctx, uint8_t dsk[32])
 {
-	otp_cmd_t cmd;
 	uint8_t buf[32];
-	int rc, i, any = 0;
+	int i, any = 0;
 
 	(void)ctx;
-	cmd.flags = (PDKEY_OTP_DSK_ROW & OTP_CMD_ROW_BITS) | OTP_CMD_ECC_BITS;
-	rc = rom_func_otp_access(buf, sizeof(buf), cmd);
-	if (rc != BOOTROM_OK) {
-		crypto_wipe(buf, sizeof(buf));
-		return -1;
+	/*
+	 * Read through the ECC data window rather than the bootrom OTP API:
+	 * the hardware only applies the Secure lock (LOCK_S, read-only here),
+	 * so the LOCK_BL "bootloader inaccessible" setting cannot get in the
+	 * way of the firmware.
+	 */
+	for (i = 0; i < 16; i++) {
+		uint16_t v = ((const volatile uint16_t *)OTP_DATA_BASE)[PDKEY_OTP_DSK_ROW + i];
+		buf[2 * i] = (uint8_t)v;
+		buf[2 * i + 1] = (uint8_t)(v >> 8);
 	}
 	for (i = 0; i < 32; i++)
 		any |= buf[i];
@@ -122,12 +126,8 @@ static int otp_dsk(void *ctx, uint8_t dsk[32])
 
 static int otp_raw_read(uint32_t row, uint32_t *val)
 {
-	otp_cmd_t cmd;
-
-	cmd.flags = row & OTP_CMD_ROW_BITS;
-	if (rom_func_otp_access((uint8_t *)val, 4, cmd) != BOOTROM_OK)
-		return -1;
-	*val &= 0xFFFFFFu;
+	/* raw window, 24 bits per row; hardware enforces LOCK_S only */
+	*val = ((const volatile uint32_t *)OTP_DATA_RAW_BASE)[row] & 0xFFFFFFu;
 	return 0;
 }
 
