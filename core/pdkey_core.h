@@ -24,7 +24,7 @@ extern "C" {
 #define PDKEY_MAX_PAYLOAD    2048u /* PROTOCOL.md said 1024, see Decisions */
 #define PDKEY_MAX_FRAME      (PDKEY_HDR_LEN + PDKEY_MAX_PAYLOAD)
 
-#define PDKEY_FW_VERSION     0x0100u
+#define PDKEY_FW_VERSION     0x0101u /* 1.1: counter-fault lockout, no stale record copy */
 
 /* Commands */
 #define PDKEY_CMD_STATUS     0x01u

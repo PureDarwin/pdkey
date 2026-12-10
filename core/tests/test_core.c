@@ -552,6 +552,52 @@ static void test_exhaustion_at_boot(void)
 	CHECK(status(0) == 0 && status(4) == 0);
 }
 
+static void test_otp_burn_fault(void)
+{
+	uint8_t req[5] = { 0, 'a', 'b', 'c', 'd' };
+
+	init_unlock_ctr(1000);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	/* burn succeeds physically but reports failure, during a correct UNLOCK */
+	sim.ctr_burn_lies = 1;
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_INTERNAL);
+	CHECK(status(2) == 0);                        /* locked by the fault */
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_LOCKED);
+	/* no reboot: the next attempt first folds in the lost bit */
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "wrong passphrase") == PDKEY_BAD_PIN);
+	CHECK(resp_payload[0] == 3);                  /* 5 - lost bit - this try */
+	/* counter unreadable: refuse everything, stay refused, no burn */
+	sim.ctr_read_fails = 1;
+	sim.ctr_burn_lies = 1;
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_INTERNAL);
+	{
+		uint32_t c = sim.ctr_count;
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_INTERNAL);
+		CHECK(changepin(PASS1, PASS3) == PDKEY_INTERNAL);
+		CHECK(sim.ctr_count == c);            /* nothing burnt, nothing checked */
+	}
+	/* the counter reads again: reconciled, then a correct UNLOCK works */
+	sim.ctr_read_fails = 0;
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	CHECK(status(3) == 5);
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_OK);
+}
+
+static void test_no_stale_copy(void)
+{
+	uint8_t a[4], b[4];
+
+	init_unlock();
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	CHECK(slot_cmd(PDKEY_CMD_DELETE, 0) == PDKEY_OK);
+	/* only the current copy holds a record; the other is erased */
+	memcpy(a, sim.flash, 4);
+	memcpy(b, sim.flash + PDKEY_SIM_FLASH_SIZE / 2, 4);
+	CHECK((a[0] == 0xFF) != (b[0] == 0xFF));
+	reboot();
+	CHECK(status(4) == 0);                        /* the deleted key stays deleted */
+}
+
 static void sign0(int expect)
 {
 	uint8_t req[5] = { 0, 'a', 'b', 'c', 'd' };
@@ -698,6 +744,8 @@ int main(void)
 	RUN(test_otp_power_cut);
 	RUN(test_otp_exhaustion);
 	RUN(test_exhaustion_at_boot);
+	RUN(test_otp_burn_fault);
+	RUN(test_no_stale_copy);
 	RUN(test_idle_lock);
 	RUN(test_absolute_lock);
 	RUN(test_passphrase_rules);

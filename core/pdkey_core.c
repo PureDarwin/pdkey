@@ -91,6 +91,12 @@ static int broken; /* storage or OTP unreadable: refuse everything */
 /* OTP attempt counter (rollback protection), see Decisions */
 static int ctr_present;
 static uint32_t ctr_cur, ctr_max;
+/*
+ * Set after any failed burn or counter read: the OTP may hold bits the RAM
+ * state does not know about. Every PIN check and key operation is refused
+ * until the counter has been re-read and folded into tries_left.
+ */
+static int ctr_bad;
 
 /* auto-lock clock */
 static uint32_t t_unlock, t_active;
@@ -296,6 +302,14 @@ static int rec_save(void)
 			return -1;
 	}
 	cur_copy = target;
+	/*
+	 * The new copy is verified: erase the previous one, so no older
+	 * authenticated record stays in flash for a later boot to pick up.
+	 * A power cut here leaves the old copy half-erased, which fails its
+	 * MAC and is ignored. Best effort: a failed erase is not an error,
+	 * the next save overwrites that copy anyway.
+	 */
+	(void)P->storage_erase(P->ctx, copy_off(target == 0 ? 1u : 0u), erase);
 	return 0;
 }
 
@@ -515,9 +529,33 @@ static int pin_seal(const uint8_t *pin, size_t pin_len, const uint8_t mk_in[32])
  * restore on success or wipe when it reaches 0. Returns a status code;
  * on BAD_PIN *tries holds the remaining tries.
  */
+/*
+ * After a counter fault: re-read the counter and fold whatever was burnt
+ * into tries_left before anything else is allowed. Returns 0 when the
+ * state is reconciled (or there was nothing to do).
+ */
+static int ctr_reconcile(void)
+{
+	if (!ctr_bad)
+		return 0;
+	if (ctr_refresh() != 0)
+		return -1; /* still unreadable: stay refused, retry next time */
+	if (R.initialised) {
+		ctr_fold();
+		if (ctr_worn())
+			R.tries_left = 0;
+		if (rec_save() != 0)
+			return -1;
+	}
+	ctr_bad = 0;
+	return 0;
+}
+
 static int pin_check_counted(const uint8_t *pin, size_t pin_len, uint8_t mk_out[32],
                              uint8_t *tries)
 {
+	if (ctr_reconcile() != 0)
+		return PDKEY_INTERNAL;
 	if (R.tries_left == 0 || ctr_worn()) {
 		/* fail closed: no attempt without a counter bit to burn */
 		wipe_secrets();
@@ -529,7 +567,12 @@ static int pin_check_counted(const uint8_t *pin, size_t pin_len, uint8_t mk_out[
 		/* burn one OTP bit BEFORE the check */
 		if (P->ctr_burn(P->ctx) != 0 || ctr_refresh() != 0 ||
 		    !ctr_present || ctr_cur <= before) {
-			/* whatever was burnt is folded in on the next boot */
+			/*
+			 * The bit may have been burnt anyway. No check now, and
+			 * nothing else until the counter is re-read and folded in.
+			 */
+			ctr_bad = 1;
+			lock_now();
 			return PDKEY_INTERNAL;
 		}
 		ctr_fold(); /* the bit just burnt is this attempt's try */
@@ -875,6 +918,8 @@ static int need_unlocked(void)
 {
 	if (!R.initialised)
 		return PDKEY_NOT_INITIALISED;
+	if (ctr_bad && ctr_reconcile() != 0)
+		return PDKEY_INTERNAL;
 	if (!unlocked)
 		return PDKEY_LOCKED;
 	return PDKEY_OK;

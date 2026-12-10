@@ -96,6 +96,8 @@ static int sim_ctr_read(void *ctx, uint32_t *count, uint32_t *max)
 	pdkey_sim *s = ctx;
 	if (!s->ctr_enabled)
 		return 0;
+	if (s->ctr_read_fails)
+		return -1;
 	*count = s->ctr_count;
 	*max = s->ctr_max;
 	return 1;
@@ -108,6 +110,11 @@ static int sim_ctr_burn(void *ctx)
 		return -1;
 	if (s->ctr_fail_burn) {
 		s->ctr_fail_burn = 0;
+		return -1;
+	}
+	if (s->ctr_burn_lies) {
+		s->ctr_burn_lies = 0;
+		s->ctr_count++; /* the bit is burnt, the caller is told it was not */
 		return -1;
 	}
 	s->ctr_count++;

@@ -44,6 +44,8 @@ typedef struct pdkey_sim {
 	int ctr_enabled;
 	uint32_t ctr_count, ctr_max;
 	int ctr_fail_burn;
+	int ctr_burn_lies;   /* next burn burns the bit but reports failure */
+	int ctr_read_fails;  /* counter reads fail while set */
 
 	/* clock: milliseconds, set by the test */
 	uint32_t now_ms;
