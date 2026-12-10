@@ -1,26 +1,39 @@
 # pdkey
 
-The RP2350 firmware behind PureDarwin's hardware security key signing. The RP2350 A4 stepping
-is recommended: A2 chips are open to cheap glitch attacks on their OTP, so on A2 the
-passphrase is the main protection (see PROVISIONING.md).
+PureDarwin's release signing key, on a Raspberry Pi RP2350.
 
-A USB release-signing key for PureDarwin, built on the Raspberry Pi RP2350. The stick
-holds an Ed25519 key (SSH signatures for git tags and SHA256SUMS) and an RSA-2048 key
-(UEFI Secure Boot), never exports them, and signs only after a passphrase unlock and a
-press of its BOOT button. Host tools reach it through a PKCS#11 module: ssh-agent and
-ssh-keygen, OpenSSL 3 with pkcs11-provider, and systemd-sbsign.
+The stick holds two keys and never gives them out:
+- an Ed25519 key, for SSH signatures on git tags and SHA256SUMS
+- an RSA-2048 key, for UEFI Secure Boot
 
-- **Button mode is the default and the recommended mode.** Every signature needs a
-  BOOT press, so malware on the host cannot sign behind your back.
-- **Passphrase mode** has no button and allows one operation per unlock. It is an
-  opt-in for headless hosts that the operator audits; a compromised host that sees the
-  passphrase can sign at will. See PROVISIONING.md, "Advanced: headless hosts".
+It signs only after a passphrase unlock and a press of its BOOT button. On the host it
+is a PKCS#11 module, so ssh-agent, ssh-keygen, OpenSSL 3 with pkcs11-provider and
+systemd-sbsign can use it.
+
+## Why?
+
+PureDarwin needs its release keys somewhere that is not a laptop's home directory.
+I wanted something I understand all the way down and that fits PureDarwin, so it isn't pico-hsm.
+
+### Which chip?
+
+A4 if you can get one, A2 only as a spare. The A2 has cheap glitch attacks on its OTP,
+so on an A2 the passphrase is what protects the keys. PROVISIONING.md has the details.
+
+### Which mode?
+
+Button mode, unless you know exactly what your host runs.
+- **Button mode** (the default): every signature needs a press of BOOT, so malware on
+  the host can ask all it wants and still gets nothing.
+- **Passphrase mode**: no button, one operation per unlock. It exists for headless
+  servers. A compromised host that sees the passphrase once can sign whatever it
+  likes. It is in PROVISIONING.md, "Advanced: headless hosts".
 
 ## Documents
 
-- PROTOCOL.md: design, storage, USB protocol, OTP map.
-- PROVISIONING.md: provisioning a stick (OTP, secure boot), release key setup,
-  day-to-day use, known hardware and tool behaviour.
+- PROTOCOL.md: the design, storage, the USB protocol, the OTP map.
+- PROVISIONING.md: provisioning a stick (OTP, secure boot), setting up the release
+  keys, everyday use, macOS, and the hardware and tool quirks I ran into.
 
 ## Build
 
@@ -29,10 +42,11 @@ ssh-keygen, OpenSSL 3 with pkcs11-provider, and systemd-sbsign.
     nix build github:PureDarwin/pdkey#pdkey-host   # the same, straight from GitHub
     nix flake check                 # core unit tests, host + PKCS#11 tests over the simulator
 
-Firmware is built unsigned. `tools/provision.sh seal` signs it with an offline boot key.
+The firmware is built unsigned. `tools/provision.sh seal` signs it with a boot key that
+stays offline.
 
 ## Licence
 
-pdkey's own code is MPL-2.0 OR BSD-2-Clause, at your choice. The firmware also contains
-Monocypher, Mbed TLS, the pico-sdk and TinyUSB under their own licences. `LICENSES/` has every
-licence text and `LICENSES/README.md` says what applies where.
+pdkey's own code is MPL-2.0 OR BSD-2-Clause, your choice. The firmware also contains
+Monocypher, Mbed TLS, the pico-sdk and TinyUSB under their own licences. `LICENSES/` has
+every licence text, and `LICENSES/README.md` says what applies where.

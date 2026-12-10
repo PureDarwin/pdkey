@@ -5,15 +5,18 @@ MPL-2.0 OR BSD-2-Clause (third-party pieces keep their own licences, see README.
 
 ## Goal
 
-A USB stick built on an RP2350 that holds PureDarwin's release signing keys. It never
-exports a private key, and it signs only after a passphrase unlock and, by default, a
-press of its BOOT button. Host tools reach it through a PKCS#11 module:
+A USB stick on an RP2350 that holds PureDarwin's release signing keys. It never gives
+out a private key. It signs only after a passphrase unlock and, by default, a press of
+its BOOT button. Host tools reach it through a PKCS#11 module:
 - `ssh-keygen -Y sign`, and `git tag -s` with gpg.format=ssh
 - OpenSSL 3 with pkcs11-provider
 - systemd-sbsign
 
 Supported boards: the "RP2350 USB" stick (WS2812 LED, A4), a Raspberry Pi Pico 2, and a
-Pico 2 W. Any RP2350 A2..A4 works. The A2 has a weaker OTP, see "Chip stepping".
+Pico 2 W. Any RP2350 A2..A4 works. Use an A4 if you can get one, and an A2 only as a
+spare: its OTP is weaker, see "Chip stepping".
+
+This file is the spec. The values below are exact; the code follows them.
 
 ## Layout
 
