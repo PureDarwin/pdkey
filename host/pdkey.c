@@ -15,7 +15,8 @@ static int pin_fd = -1;
 static void usage(void)
 {
 	fprintf(stderr,
-	        "usage: pdkey [--pin-fd N] <command> [args]\n"
+	        "usage: pdkey [--serial HEX] [--pin-fd N] <command> [args]\n"
+	        "  list                    all sticks: serial, chip, state, slots\n"
 	        "  status\n"
 	        "  init                    set the PIN on a fresh device\n"
 	        "  unlock                  unlock until unplug or 'lock'\n"
@@ -26,7 +27,8 @@ static void usage(void)
 	        "  pubkey <slot>           slot 0: OpenSSH line, slot 1: PEM SubjectPublicKeyInfo\n"
 	        "  delete <slot>           (press BOOT)\n"
 	        "  changepin               (press BOOT)\n"
-	        "PINs are read from the terminal with echo off, or one per line from --pin-fd.\n");
+	        "PINs are read from the terminal with echo off, or one per line from --pin-fd.\n"
+	        "With several sticks plugged in, choose one with --serial or PDKEY_SERIAL.\n");
 }
 
 /* Reads one line (without newline) from fd, byte at a time so nothing past it is consumed. */
@@ -219,8 +221,50 @@ static int print_pub(const struct pdkey_pubkey *p)
 	return 0;
 }
 
+static int cmd_list(void)
+{
+	char ser[PDKEY_MAX_STICKS][PDKEY_SERIAL_LEN + 1];
+	size_t n = 0;
+	int rc = pdkey_list_serials(ser, PDKEY_MAX_STICKS, &n);
+	if (rc) {
+		fprintf(stderr, "pdkey: %s\n", pdkey_strerror(rc));
+		return 1;
+	}
+	if (n == 0) {
+		fprintf(stderr, "pdkey: no pdkey device found\n");
+		return 1;
+	}
+	printf("%-16s  %-4s  %-11s  %-11s  %s\n", "serial", "chip", "initialised", "provisioned",
+	       "slots");
+	for (size_t k = 0; k < n; k++) {
+		struct pdkey_dev *d;
+		struct pdkey_status_info st;
+		if (pdkey_open_serial(&d, ser[k])) {
+			printf("%-16s  (busy)\n", ser[k]);
+			continue;
+		}
+		rc = pdkey_get_status(d, &st);
+		pdkey_close(d);
+		if (rc) {
+			printf("%-16s  (not answering)\n", ser[k]);
+			continue;
+		}
+		char chip[8];
+		if (st.chip_stepping == 0xFF)
+			snprintf(chip, sizeof(chip), "sim");
+		else
+			snprintf(chip, sizeof(chip), "A%u", st.chip_stepping);
+		printf("%-16s  %-4s  %-11s  %-11s  %s%s%s\n", ser[k], chip,
+		       st.initialised ? "yes" : "no", st.provisioned ? "yes" : "no",
+		       st.slot_present[0] ? "0:ed25519 " : "", st.slot_present[1] ? "1:rsa2048" : "",
+		       st.slot_present[0] || st.slot_present[1] ? "" : "-");
+	}
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	const char *serial = NULL;
 	int i = 1;
 	while (i < argc && strncmp(argv[i], "--", 2) == 0) {
 		if (strcmp(argv[i], "--pin-fd") == 0 && i + 1 < argc) {
@@ -231,6 +275,9 @@ int main(int argc, char **argv)
 				return 2;
 			}
 			pin_fd = (int)v;
+			i += 2;
+		} else if (strcmp(argv[i], "--serial") == 0 && i + 1 < argc) {
+			serial = argv[i + 1];
 			i += 2;
 		} else {
 			usage();
@@ -245,10 +292,14 @@ int main(int argc, char **argv)
 	const char *a1 = i < argc ? argv[i] : NULL;
 	const char *a2 = i + 1 < argc ? argv[i + 1] : NULL;
 
+	if (strcmp(cmd, "list") == 0)
+		return cmd_list();
+
 	struct pdkey_dev *d;
-	int rc = pdkey_open(&d);
+	int rc = pdkey_open_serial(&d, serial);
 	if (rc) {
-		fprintf(stderr, "pdkey: %s\n", pdkey_strerror(rc));
+		const char *why = pdkey_open_error();
+		fprintf(stderr, "pdkey: %s\n", *why ? why : pdkey_strerror(rc));
 		return 1;
 	}
 	int ret = 0;

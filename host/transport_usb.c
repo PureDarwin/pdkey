@@ -5,6 +5,7 @@
 #include <libusb.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 /* OUT packets are taken at once. IN waits for Argon2i, up to 10 s for the button and
    RSA key generation on the M33, which can take a minute or more (PROTOCOL.md). */
@@ -103,7 +104,53 @@ static int find_iface(libusb_device *dev, struct usb_ctx *c)
 	return found;
 }
 
-int pdkey_transport_usb_open(struct pdkey_transport *t)
+/* iSerial of a pdkey device as 16 lowercase hex digits; 0 on success. */
+static int read_serial(libusb_device *dev, const struct libusb_device_descriptor *dd,
+                       char out[17])
+{
+	libusb_device_handle *h;
+	unsigned char buf[64];
+	if (!dd->iSerialNumber || libusb_open(dev, &h))
+		return -1;
+	int n = libusb_get_string_descriptor_ascii(h, dd->iSerialNumber, buf, sizeof(buf));
+	libusb_close(h);
+	if (n != 16)
+		return -1;
+	for (int i = 0; i < 16; i++) {
+		unsigned char ch = buf[i];
+		if (ch >= 'A' && ch <= 'F')
+			ch = (unsigned char)(ch - 'A' + 'a');
+		if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f')))
+			return -1;
+		out[i] = (char)ch;
+	}
+	out[16] = 0;
+	return 0;
+}
+
+int pdkey_transport_usb_list(char (*serials)[17], size_t cap, size_t *count)
+{
+	libusb_context *lu;
+	libusb_device **list;
+	*count = 0;
+	if (libusb_init(&lu))
+		return PDKEY_E_IO;
+	ssize_t n = libusb_get_device_list(lu, &list);
+	for (ssize_t i = 0; i < n && *count < cap; i++) {
+		struct libusb_device_descriptor dd;
+		if (libusb_get_device_descriptor(list[i], &dd) ||
+		    dd.idVendor != PDKEY_VID || dd.idProduct != PDKEY_PID)
+			continue;
+		if (read_serial(list[i], &dd, serials[*count]) == 0)
+			(*count)++;
+	}
+	if (n > 0)
+		libusb_free_device_list(list, 1);
+	libusb_exit(lu);
+	return 0;
+}
+
+int pdkey_transport_usb_open(struct pdkey_transport *t, const char *serial)
 {
 	struct usb_ctx *c = calloc(1, sizeof(*c));
 	if (!c)
@@ -120,6 +167,9 @@ int pdkey_transport_usb_open(struct pdkey_transport *t)
 		if (libusb_get_device_descriptor(list[i], &dd))
 			continue;
 		if (dd.idVendor != PDKEY_VID || dd.idProduct != PDKEY_PID)
+			continue;
+		char ser[17];
+		if (serial && (read_serial(list[i], &dd, ser) || strcasecmp(ser, serial) != 0))
 			continue;
 		if (find_iface(list[i], c))
 			continue;

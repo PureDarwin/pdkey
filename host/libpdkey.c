@@ -2,6 +2,7 @@
 /* libpdkey: framing and typed command wrappers. */
 #include "libpdkey.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -71,7 +72,33 @@ int pdkh_frame_parse(const uint8_t *in, size_t n, uint8_t *code,
 	return 0;
 }
 
-int pdkey_open(struct pdkey_dev **out)
+static int use_sim(void)
+{
+#ifdef PDKEY_WITH_SIM
+	const char *sim = getenv("PDKEY_SIM");
+	return sim && strcmp(sim, "1") == 0;
+#else
+	return 0;
+#endif
+}
+
+int pdkey_list_serials(char (*serials)[PDKEY_SERIAL_LEN + 1], size_t cap, size_t *n)
+{
+#ifdef PDKEY_WITH_SIM
+	if (use_sim())
+		return pdkey_transport_sim_list(serials, cap, n);
+#endif
+	return pdkey_transport_usb_list(serials, cap, n);
+}
+
+static char open_err[1024];
+
+const char *pdkey_open_error(void)
+{
+	return open_err;
+}
+
+static int open_exact(struct pdkey_dev **out, const char *serial)
 {
 	struct pdkey_dev *d = calloc(1, sizeof(*d));
 	if (!d)
@@ -79,18 +106,70 @@ int pdkey_open(struct pdkey_dev **out)
 	d->tries_left = -1;
 	int rc;
 #ifdef PDKEY_WITH_SIM
-	const char *sim = getenv("PDKEY_SIM");
-	if (sim && strcmp(sim, "1") == 0)
-		rc = pdkey_transport_sim_open(&d->t);
+	if (use_sim())
+		rc = pdkey_transport_sim_open(&d->t, serial);
 	else
 #endif
-		rc = pdkey_transport_usb_open(&d->t);
+		rc = pdkey_transport_usb_open(&d->t, serial);
 	if (rc) {
 		free(d);
 		return rc;
 	}
 	*out = d;
 	return 0;
+}
+
+int pdkey_open_serial(struct pdkey_dev **out, const char *serial)
+{
+	char ser[PDKEY_MAX_STICKS][PDKEY_SERIAL_LEN + 1];
+	size_t n = 0;
+	open_err[0] = 0;
+	if (!serial || !*serial)
+		serial = getenv("PDKEY_SERIAL");
+	if (serial && *serial) {
+		if (strlen(serial) != PDKEY_SERIAL_LEN) {
+			snprintf(open_err, sizeof(open_err),
+			         "serial must be %d hex digits (see 'pdkey list')", PDKEY_SERIAL_LEN);
+			return PDKEY_E_ARG;
+		}
+		int rc = open_exact(out, serial);
+		if (rc == PDKEY_E_NODEV)
+			snprintf(open_err, sizeof(open_err), "no pdkey with serial %s", serial);
+		return rc;
+	}
+	int rc = pdkey_list_serials(ser, PDKEY_MAX_STICKS, &n);
+	if (rc)
+		return rc;
+	if (n == 0)
+		return PDKEY_E_NODEV;
+	if (n == 1)
+		return open_exact(out, ser[0]);
+	/* Several sticks: list them and refuse to guess. */
+	size_t off = (size_t)snprintf(open_err, sizeof(open_err),
+	                              "%zu pdkey sticks found, choose one with --serial or "
+	                              "PDKEY_SERIAL:", n);
+	for (size_t i = 0; i < n && off < sizeof(open_err); i++) {
+		struct pdkey_dev *d;
+		struct pdkey_status_info st;
+		char step[16] = "?";
+		if (open_exact(&d, ser[i]) == 0) {
+			if (pdkey_get_status(d, &st) == 0) {
+				if (st.chip_stepping == 0xFF)
+					snprintf(step, sizeof(step), "sim");
+				else
+					snprintf(step, sizeof(step), "A%u", st.chip_stepping);
+			}
+			pdkey_close(d);
+		}
+		off += (size_t)snprintf(open_err + off, sizeof(open_err) - off, "\n  %s  %s",
+		                        ser[i], step);
+	}
+	return PDKEY_E_AMBIGUOUS;
+}
+
+int pdkey_open(struct pdkey_dev **out)
+{
+	return pdkey_open_serial(out, NULL);
 }
 
 void pdkey_close(struct pdkey_dev *d)
@@ -333,6 +412,7 @@ const char *pdkey_strerror(int rc)
 	case PDKEY_E_NODEV: return "no pdkey device found";
 	case PDKEY_E_PROTO: return "protocol error";
 	case PDKEY_E_NOMEM: return "out of memory";
+	case PDKEY_E_AMBIGUOUS: return "several pdkey sticks, choose one with --serial";
 	default: return "unknown error";
 	}
 }

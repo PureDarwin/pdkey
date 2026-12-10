@@ -54,6 +54,7 @@ enum pdkey_status {
 	PDKEY_E_NODEV = -3,     /* no device found */
 	PDKEY_E_PROTO = -4,     /* malformed response, CRC mismatch */
 	PDKEY_E_NOMEM = -5,
+	PDKEY_E_AMBIGUOUS = -6, /* several sticks, no serial chosen */
 };
 
 enum pdkey_slot { PDKEY_SLOT_ED25519 = 0, PDKEY_SLOT_RSA = 1 };
@@ -103,16 +104,34 @@ struct pdkey_transport {
 	void *ctx;
 };
 
-int pdkey_transport_usb_open(struct pdkey_transport *t);
+#define PDKEY_SERIAL_LEN 16 /* hex digits of the 8-byte RP2350 unique id */
+#define PDKEY_MAX_STICKS 8
+
+/* Open the stick with this serial (NULL = the first one found). */
+int pdkey_transport_usb_open(struct pdkey_transport *t, const char *serial);
+/* Serials (lowercase hex) of all pdkey sticks present, no claim needed. */
+int pdkey_transport_usb_list(char (*serials)[PDKEY_SERIAL_LEN + 1], size_t cap, size_t *n);
 #ifdef PDKEY_WITH_SIM
-int pdkey_transport_sim_open(struct pdkey_transport *t);
+int pdkey_transport_sim_open(struct pdkey_transport *t, const char *serial);
+int pdkey_transport_sim_list(char (*serials)[PDKEY_SERIAL_LEN + 1], size_t cap, size_t *n);
 #endif
 
 /* ---- device ---- */
 struct pdkey_dev;
 
-/* Opens the USB device. In a PDKEY_WITH_SIM build, PDKEY_SIM=1 selects the sim. */
+/*
+ * Device selection. pdkey_open_serial picks the stick with this serial
+ * (16 hex digits, any case); with serial NULL it uses $PDKEY_SERIAL, else
+ * the only stick present. Two or more sticks and no serial gives
+ * PDKEY_E_AMBIGUOUS, never a silent pick; pdkey_open_error() then lists
+ * the sticks found. pdkey_open(d) = pdkey_open_serial(d, NULL).
+ * In a PDKEY_WITH_SIM build, PDKEY_SIM=1 selects the sim.
+ */
 int pdkey_open(struct pdkey_dev **out);
+int pdkey_open_serial(struct pdkey_dev **out, const char *serial);
+const char *pdkey_open_error(void);
+/* Serials of all sticks present (lowercase hex). */
+int pdkey_list_serials(char (*serials)[PDKEY_SERIAL_LEN + 1], size_t cap, size_t *n);
 void pdkey_close(struct pdkey_dev *d);
 /* Raw command. resp_payload may be NULL when no payload is expected. */
 int pdkey_command(struct pdkey_dev *d, uint8_t cmd, const uint8_t *req, size_t req_len,

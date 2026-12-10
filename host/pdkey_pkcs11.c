@@ -38,15 +38,31 @@ struct session {
 	CK_ULONG nfound, fpos;
 	int sign_active;
 	CK_OBJECT_HANDLE sign_key;
+	CK_SLOT_ID slot;
 };
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static int initialised;
+/*
+ * One PKCS#11 slot per stick. Slot IDs are indexes into tok[] and stay
+ * bound to a serial for the life of the process; a stick that is unplugged
+ * keeps its slot (token not present) and gets it back when replugged.
+ */
+#define MAX_TOKENS PDKEY_MAX_STICKS
+
+struct token {
+	char serial[PDKEY_SERIAL_LEN + 1];
+	int present;
+	struct pdkey_status_info st;
+	int have_pub[2];
+	struct pdkey_pubkey pubs[2];
+	int logged_in;
+};
+
 static struct pdkey_dev *dev;
-static struct pdkey_status_info st;
-static int have_pub[2];
-static struct pdkey_pubkey pubs[2];
-static int logged_in;
+static struct token tok[MAX_TOKENS];
+static int ntok;
+static struct token *cur; /* token of the call in progress, under `lock` */
 static struct session sessions[MAX_SESSIONS];
 
 static CK_FUNCTION_LIST function_list;
@@ -68,7 +84,7 @@ static int dev_get(void)
 		return 0;
 	int rc = PDKEY_E_NODEV;
 	for (int i = 0; i < 40; i++) {
-		rc = pdkey_open(&dev);
+		rc = pdkey_open_serial(&dev, cur->serial);
 		if (rc != PDKEY_E_IO)
 			break;
 		struct timespec ts = {0, 50 * 1000 * 1000};
@@ -87,8 +103,56 @@ static void dev_put(void)
 static void drop_device(void)
 {
 	dev_put();
-	have_pub[0] = have_pub[1] = 0;
-	logged_in = 0;
+	if (cur) {
+		cur->have_pub[0] = cur->have_pub[1] = 0;
+		cur->logged_in = 0;
+	}
+}
+
+/* Find the sticks present now; new serials get the next free slot ID. */
+static void scan(void)
+{
+	char ser[MAX_TOKENS][PDKEY_SERIAL_LEN + 1];
+	size_t n = 0;
+	if (pdkey_list_serials(ser, MAX_TOKENS, &n))
+		n = 0;
+	for (int t = 0; t < ntok; t++)
+		tok[t].present = 0;
+	for (size_t i = 0; i < n; i++) {
+		int t;
+		for (t = 0; t < ntok; t++)
+			if (strcmp(tok[t].serial, ser[i]) == 0)
+				break;
+		if (t == ntok) {
+			if (ntok == MAX_TOKENS)
+				continue;
+			memset(&tok[t], 0, sizeof(tok[t]));
+			memcpy(tok[t].serial, ser[i], sizeof(tok[t].serial));
+			ntok++;
+		}
+		tok[t].present = 1;
+	}
+}
+
+static int select_slot(CK_SLOT_ID id);
+
+static int slot_ok(CK_SLOT_ID id)
+{
+	pthread_mutex_lock(&lock);
+	int ok = select_slot(id) == 0;
+	pthread_mutex_unlock(&lock);
+	return ok;
+}
+
+/* Select the token of a slot ID for this call. */
+static int select_slot(CK_SLOT_ID id)
+{
+	if (!ntok)
+		scan();
+	if (id >= (CK_SLOT_ID)ntok)
+		return -1;
+	cur = &tok[id];
+	return 0;
 }
 
 /* Opens the device, refreshes status and public keys, releases it. */
@@ -96,7 +160,7 @@ static CK_RV refresh(void)
 {
 	if (dev_get())
 		return CKR_TOKEN_NOT_PRESENT;
-	int rc = pdkey_get_status(dev, &st);
+	int rc = pdkey_get_status(dev, &cur->st);
 	if (rc < 0) {
 		drop_device();
 		return CKR_DEVICE_REMOVED;
@@ -105,12 +169,12 @@ static CK_RV refresh(void)
 		dev_put();
 		return CKR_DEVICE_ERROR;
 	}
-	if (!st.unlocked)
-		logged_in = 0;
+	if (!cur->st.unlocked)
+		cur->logged_in = 0;
 	for (int s = 0; s < 2; s++) {
-		have_pub[s] = 0;
-		if (st.slot_present[s] && pdkey_pubkey(dev, s, &pubs[s]) == 0)
-			have_pub[s] = 1;
+		cur->have_pub[s] = 0;
+		if (cur->st.slot_present[s] && pdkey_pubkey(dev, s, &cur->pubs[s]) == 0)
+			cur->have_pub[s] = 1;
 	}
 	dev_put();
 	return CKR_OK;
@@ -155,9 +219,9 @@ static CK_RV map_rc(int rc)
 {
 	switch (rc) {
 	case PDKEY_OK: return CKR_OK;
-	case PDKEY_LOCKED: logged_in = 0; return CKR_USER_NOT_LOGGED_IN;
+	case PDKEY_LOCKED: cur->logged_in = 0; return CKR_USER_NOT_LOGGED_IN;
 	case PDKEY_BAD_PIN: return CKR_PIN_INCORRECT;
-	case PDKEY_WIPED: logged_in = 0; return CKR_PIN_LOCKED;
+	case PDKEY_WIPED: cur->logged_in = 0; return CKR_PIN_LOCKED;
 	case PDKEY_NO_KEY: return CKR_KEY_HANDLE_INVALID;
 	case PDKEY_BAD_LENGTH: return CKR_DATA_LEN_RANGE;
 	case PDKEY_CONFIRM_TIMEOUT: return CKR_FUNCTION_CANCELED;
@@ -173,12 +237,13 @@ static struct session *get_session(CK_SESSION_HANDLE h)
 {
 	if (h < 1 || h > MAX_SESSIONS || !sessions[h - 1].used)
 		return NULL;
+	cur = &tok[sessions[h - 1].slot];
 	return &sessions[h - 1];
 }
 
 static int obj_valid(CK_OBJECT_HANDLE h)
 {
-	return h >= 1 && h <= 4 && have_pub[(h - 1) / 2];
+	return h >= 1 && h <= 4 && cur->have_pub[(h - 1) / 2];
 }
 
 /* ---- attributes ---- */
@@ -201,7 +266,7 @@ struct attrval {
 static int get_attr(CK_OBJECT_HANDLE h, CK_ATTRIBUTE_TYPE t, struct attrval *av)
 {
 	int slot = (int)(h - 1) / 2, priv = !((h - 1) & 1) ? 0 : 1;
-	const struct pdkey_pubkey *pk = &pubs[slot];
+	const struct pdkey_pubkey *pk = &cur->pubs[slot];
 	av->sensitive = 0;
 	switch (t) {
 	case CKA_CLASS: return SETUL(priv ? CKO_PRIVATE_KEY : CKO_PUBLIC_KEY);
@@ -324,6 +389,9 @@ static CK_RV C_Initialize(CK_VOID_PTR args)
 	else {
 		initialised = 1;
 		memset(sessions, 0, sizeof(sessions));
+		memset(tok, 0, sizeof(tok));
+		ntok = 0;
+		cur = NULL;
 	}
 	pthread_mutex_unlock(&lock);
 	return rv;
@@ -338,8 +406,9 @@ static CK_RV C_Finalize(CK_VOID_PTR r)
 	if (!initialised)
 		rv = CKR_CRYPTOKI_NOT_INITIALIZED;
 	else {
-		drop_device();
+		dev_put();
 		memset(sessions, 0, sizeof(sessions));
+		cur = NULL;
 		initialised = 0;
 	}
 	pthread_mutex_unlock(&lock);
@@ -377,18 +446,24 @@ static CK_RV C_GetSlotList(CK_BBOOL present, CK_SLOT_ID_PTR list, CK_ULONG_PTR c
 		return CKR_ARGUMENTS_BAD;
 	pthread_mutex_lock(&lock);
 	CK_RV rv = CKR_OK;
-	CK_ULONG n = 1;
+	CK_ULONG n = 0;
 	if (!initialised) {
 		rv = CKR_CRYPTOKI_NOT_INITIALIZED;
 		goto out;
 	}
-	if (present && refresh() != CKR_OK)
-		n = 0;
+	scan(); /* sticks plugged or unplugged since the last call */
+	for (int t = 0; t < ntok; t++)
+		if (!present || tok[t].present)
+			n++;
 	if (list) {
-		if (*count < n)
+		if (*count < n) {
 			rv = CKR_BUFFER_TOO_SMALL;
-		else if (n)
-			list[0] = 0;
+		} else {
+			CK_ULONG k = 0;
+			for (int t = 0; t < ntok; t++)
+				if (!present || tok[t].present)
+					list[k++] = (CK_SLOT_ID)t;
+		}
 	}
 	*count = n;
 out:
@@ -400,19 +475,22 @@ static CK_RV C_GetSlotInfo(CK_SLOT_ID id, CK_SLOT_INFO_PTR info)
 {
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	if (!info)
 		return CKR_ARGUMENTS_BAD;
 	pthread_mutex_lock(&lock);
+	cur = &tok[id];
 	memset(info, 0, sizeof(*info));
-	pad(info->slotDescription, 64, "pdkey USB");
+	char desc[64];
+	snprintf(desc, sizeof(desc), "pdkey USB %s", cur->serial);
+	pad(info->slotDescription, 64, desc);
 	pad(info->manufacturerID, 32, "PureDarwin");
 	info->flags = CKF_REMOVABLE_DEVICE | CKF_HW_SLOT;
-	if (refresh() == CKR_OK) {
+	if (cur->present && refresh() == CKR_OK) {
 		info->flags |= CKF_TOKEN_PRESENT;
-		info->firmwareVersion.major = (CK_BYTE)(st.fw_version >> 8);
-		info->firmwareVersion.minor = (CK_BYTE)st.fw_version;
+		info->firmwareVersion.major = (CK_BYTE)(cur->st.fw_version >> 8);
+		info->firmwareVersion.minor = (CK_BYTE)cur->st.fw_version;
 	}
 	pthread_mutex_unlock(&lock);
 	return CKR_OK;
@@ -422,11 +500,12 @@ static CK_RV C_GetTokenInfo(CK_SLOT_ID id, CK_TOKEN_INFO_PTR info)
 {
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	if (!info)
 		return CKR_ARGUMENTS_BAD;
 	pthread_mutex_lock(&lock);
+	cur = &tok[id];
 	CK_RV rv = refresh();
 	if (rv == CKR_OK) {
 		char ser[17];
@@ -435,22 +514,22 @@ static CK_RV C_GetTokenInfo(CK_SLOT_ID id, CK_TOKEN_INFO_PTR info)
 		pad(info->manufacturerID, 32, "PureDarwin");
 		pad(info->model, 16, "pdkey RP2350");
 		for (int i = 0; i < 8; i++)
-			snprintf(ser + 2 * i, 3, "%02x", st.serial[i]);
+			snprintf(ser + 2 * i, 3, "%02x", cur->st.serial[i]);
 		memcpy(info->serialNumber, ser, 16);
 		info->flags = CKF_LOGIN_REQUIRED | CKF_WRITE_PROTECTED;
-		if (st.initialised)
+		if (cur->st.initialised)
 			info->flags |= CKF_TOKEN_INITIALIZED | CKF_USER_PIN_INITIALIZED;
-		if (st.tries_left == 0)
+		if (cur->st.tries_left == 0)
 			info->flags |= CKF_USER_PIN_LOCKED;
-		else if (st.tries_left == 1)
+		else if (cur->st.tries_left == 1)
 			info->flags |= CKF_USER_PIN_FINAL_TRY | CKF_USER_PIN_COUNT_LOW;
-		else if (st.tries_left < 5)
+		else if (cur->st.tries_left < 5)
 			info->flags |= CKF_USER_PIN_COUNT_LOW;
 		info->ulMaxSessionCount = MAX_SESSIONS;
 		info->ulMaxRwSessionCount = MAX_SESSIONS;
 		CK_ULONG c = 0, rw = 0;
 		for (int i = 0; i < MAX_SESSIONS; i++)
-			if (sessions[i].used) {
+			if (sessions[i].used && sessions[i].slot == id) {
 				c++;
 				if (sessions[i].flags & CKF_RW_SESSION)
 					rw++;
@@ -463,8 +542,8 @@ static CK_RV C_GetTokenInfo(CK_SLOT_ID id, CK_TOKEN_INFO_PTR info)
 		info->ulFreePublicMemory = CK_UNAVAILABLE_INFORMATION;
 		info->ulTotalPrivateMemory = CK_UNAVAILABLE_INFORMATION;
 		info->ulFreePrivateMemory = CK_UNAVAILABLE_INFORMATION;
-		info->firmwareVersion.major = (CK_BYTE)(st.fw_version >> 8);
-		info->firmwareVersion.minor = (CK_BYTE)st.fw_version;
+		info->firmwareVersion.major = (CK_BYTE)(cur->st.fw_version >> 8);
+		info->firmwareVersion.minor = (CK_BYTE)cur->st.fw_version;
 		memset(info->utcTime, ' ', 16);
 	}
 	pthread_mutex_unlock(&lock);
@@ -475,7 +554,7 @@ static CK_RV C_GetMechanismList(CK_SLOT_ID id, CK_MECHANISM_TYPE_PTR list, CK_UL
 {
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	if (!count)
 		return CKR_ARGUMENTS_BAD;
@@ -495,7 +574,7 @@ static CK_RV C_GetMechanismInfo(CK_SLOT_ID id, CK_MECHANISM_TYPE m, CK_MECHANISM
 {
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	if (!info)
 		return CKR_ARGUMENTS_BAD;
@@ -519,13 +598,14 @@ static CK_RV C_OpenSession(CK_SLOT_ID id, CK_FLAGS flags, CK_VOID_PTR app, CK_NO
 	(void)notify;
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	if (!(flags & CKF_SERIAL_SESSION))
 		return CKR_SESSION_PARALLEL_NOT_SUPPORTED;
 	if (!out)
 		return CKR_ARGUMENTS_BAD;
 	pthread_mutex_lock(&lock);
+	cur = &tok[id];
 	CK_RV rv = refresh();
 	if (rv == CKR_OK) {
 		rv = CKR_SESSION_COUNT;
@@ -534,6 +614,7 @@ static CK_RV C_OpenSession(CK_SLOT_ID id, CK_FLAGS flags, CK_VOID_PTR app, CK_NO
 				memset(&sessions[i], 0, sizeof(sessions[i]));
 				sessions[i].used = 1;
 				sessions[i].flags = flags;
+				sessions[i].slot = id;
 				*out = (CK_SESSION_HANDLE)(i + 1);
 				rv = CKR_OK;
 				break;
@@ -546,7 +627,7 @@ static CK_RV C_OpenSession(CK_SLOT_ID id, CK_FLAGS flags, CK_VOID_PTR app, CK_NO
 static int any_session(void)
 {
 	for (int i = 0; i < MAX_SESSIONS; i++)
-		if (sessions[i].used)
+		if (sessions[i].used && &tok[sessions[i].slot] == cur)
 			return 1;
 	return 0;
 }
@@ -554,11 +635,11 @@ static int any_session(void)
 /* Logging out of the token locks the device, also when the last session closes. */
 static void logout_device(void)
 {
-	if (logged_in && dev_get() == 0) {
+	if (cur->logged_in && dev_get() == 0) {
 		pdkey_lock(dev);
 		dev_put();
 	}
-	logged_in = 0;
+	cur->logged_in = 0;
 }
 
 static CK_RV C_CloseSession(CK_SESSION_HANDLE h)
@@ -582,10 +663,13 @@ static CK_RV C_CloseAllSessions(CK_SLOT_ID id)
 {
 	if (!initialised)
 		return CKR_CRYPTOKI_NOT_INITIALIZED;
-	if (id != 0)
+	if (!slot_ok(id))
 		return CKR_SLOT_ID_INVALID;
 	pthread_mutex_lock(&lock);
-	memset(sessions, 0, sizeof(sessions));
+	cur = &tok[id];
+	for (int i = 0; i < MAX_SESSIONS; i++)
+		if (sessions[i].used && sessions[i].slot == id)
+			memset(&sessions[i], 0, sizeof(sessions[i]));
 	logout_device();
 	pthread_mutex_unlock(&lock);
 	return CKR_OK;
@@ -602,8 +686,8 @@ static CK_RV C_GetSessionInfo(CK_SESSION_HANDLE h, CK_SESSION_INFO_PTR info)
 	CK_RV rv = CKR_SESSION_HANDLE_INVALID;
 	if (s) {
 		int rw = (s->flags & CKF_RW_SESSION) != 0;
-		info->slotID = 0;
-		info->state = logged_in ? (rw ? CKS_RW_USER_FUNCTIONS : CKS_RO_USER_FUNCTIONS)
+		info->slotID = s->slot;
+		info->state = cur->logged_in ? (rw ? CKS_RW_USER_FUNCTIONS : CKS_RO_USER_FUNCTIONS)
 		                        : (rw ? CKS_RW_PUBLIC_SESSION : CKS_RO_PUBLIC_SESSION);
 		info->flags = s->flags;
 		info->ulDeviceError = 0;
@@ -629,7 +713,7 @@ static CK_RV C_Login(CK_SESSION_HANDLE h, CK_USER_TYPE ut, CK_UTF8CHAR_PTR pin, 
 		rv = CKR_ARGUMENTS_BAD; /* no protected authentication path */
 	} else if (len < PDKEY_PIN_MIN || len > PDKEY_PIN_MAX) {
 		rv = CKR_PIN_LEN_RANGE;
-	} else if (logged_in && ut == CKU_USER) {
+	} else if (cur->logged_in && ut == CKU_USER) {
 		rv = CKR_USER_ALREADY_LOGGED_IN;
 	} else if (dev_get()) {
 		rv = CKR_DEVICE_REMOVED;
@@ -637,7 +721,7 @@ static CK_RV C_Login(CK_SESSION_HANDLE h, CK_USER_TYPE ut, CK_UTF8CHAR_PTR pin, 
 		rv = map_rc(pdkey_unlock(dev, (const char *)pin, len));
 		dev_put();
 		if (rv == CKR_OK)
-			logged_in = 1;
+			cur->logged_in = 1;
 	}
 	pthread_mutex_unlock(&lock);
 	return rv;
@@ -651,7 +735,7 @@ static CK_RV C_Logout(CK_SESSION_HANDLE h)
 	CK_RV rv;
 	if (!get_session(h))
 		rv = CKR_SESSION_HANDLE_INVALID;
-	else if (!logged_in)
+	else if (!cur->logged_in)
 		rv = CKR_USER_NOT_LOGGED_IN;
 	else {
 		logout_device();
