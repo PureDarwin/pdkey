@@ -31,7 +31,7 @@
 /* ---- persistent record ------------------------------------------------- */
 
 #define REC_MAGIC   0x524b4450u /* "PDKR" little-endian */
-#define REC_VERSION 1u
+#define REC_VERSION 2u
 #define REC_SIZE    2048u       /* bytes programmed per copy, multiple of 256 */
 
 /* Only uint8_t members, so there is no padding and the layout is fixed. */
@@ -44,6 +44,7 @@ struct rec {
 	uint8_t present[2];
 	uint8_t has_flash_dsk;
 	uint8_t pad0[3];
+	uint8_t otp_base[4];     /* OTP attempt count at which tries_left was valid */
 	uint8_t flash_dsk[32];   /* only used while OTP is not provisioned */
 	uint8_t salt[16];
 	/* master key wrapped under KEK = BLAKE2b(DSK || Argon2i(PIN, salt)) */
@@ -78,6 +79,13 @@ static uint8_t dsk[32];
 static int provisioned;
 static int unlocked;
 static int broken; /* storage or OTP unreadable: refuse everything */
+
+/* OTP attempt counter (rollback protection), see Decisions */
+static int ctr_present;
+static uint32_t ctr_cur, ctr_max;
+
+/* auto-lock clock */
+static uint32_t t_unlock, t_active;
 static uint8_t mk[32];
 
 static uint8_t recbuf[REC_SIZE];
@@ -307,6 +315,50 @@ static void wipe_secrets(void)
 	memcpy(R.flash_dsk, fdsk, 32);
 	crypto_wipe(fdsk, sizeof(fdsk));
 	R.tries_left = PDKEY_MAX_TRIES;
+	put32(R.otp_base, ctr_cur);
+}
+
+static int ctr_worn(void)
+{
+	return ctr_present && ctr_cur >= ctr_max;
+}
+
+static int ctr_refresh(void)
+{
+	uint32_t c = 0, m = 0;
+	int r;
+
+	if (!P->ctr_read) {
+		ctr_present = 0;
+		ctr_cur = 0;
+		return 0;
+	}
+	r = P->ctr_read(P->ctx, &c, &m);
+	if (r < 0)
+		return -1;
+	ctr_present = (r == 1);
+	ctr_cur = ctr_present ? c : 0;
+	ctr_max = ctr_present ? m : 0;
+	return 0;
+}
+
+/*
+ * Fold OTP attempts the record does not know about into tries_left:
+ * every OTP bit burnt after otp_base is a consumed try. A record ahead of
+ * the OTP (forged or from another device state) is treated as exhausted.
+ */
+static void ctr_fold(void)
+{
+	uint32_t base = get32(R.otp_base);
+	uint32_t used;
+
+	if (ctr_cur < base) {
+		R.tries_left = 0;
+	} else {
+		used = ctr_cur - base;
+		R.tries_left = used >= R.tries_left ? 0 : (uint8_t)(R.tries_left - used);
+	}
+	put32(R.otp_base, ctr_cur);
 }
 
 int pdkey_core_init(const pdkey_platform *plat)
@@ -353,6 +405,15 @@ int pdkey_core_init(const pdkey_platform *plat)
 	crypto_wipe(&a, sizeof(a));
 	crypto_wipe(&b, sizeof(b));
 
+	if (ctr_refresh() != 0)
+		return -1;
+	if (R.initialised)
+		ctr_fold();
+	else
+		put32(R.otp_base, ctr_cur);
+	if (R.initialised && ctr_worn())
+		R.tries_left = 0; /* no attempts left in the device's life */
+
 	if (!provisioned) {
 		if (R.has_flash_dsk != 1) {
 			if (rng(R.flash_dsk, 32) != 0)
@@ -362,7 +423,8 @@ int pdkey_core_init(const pdkey_platform *plat)
 		memcpy(dsk, R.flash_dsk, 32);
 	}
 
-	/* a counter that reached 0 (power cut between decrement and wipe) */
+	/* a counter that reached 0 (power cut between decrement and wipe,
+	 * replayed record, exhausted OTP) */
 	if (R.initialised && R.tries_left == 0) {
 		wipe_secrets();
 		if (rec_save() != 0)
@@ -440,11 +502,28 @@ static int pin_seal(const uint8_t *pin, size_t pin_len, const uint8_t mk_in[32])
 static int pin_check_counted(const uint8_t *pin, size_t pin_len, uint8_t mk_out[32],
                              uint8_t *tries)
 {
-	if (R.tries_left == 0)
-		return PDKEY_WIPED; /* unreachable: init wipes such a state */
-	R.tries_left--;
+	if (R.tries_left == 0 || ctr_worn()) {
+		/* fail closed: no attempt without a counter bit to burn */
+		wipe_secrets();
+		(void)rec_save();
+		return PDKEY_WIPED;
+	}
+	if (ctr_present) {
+		uint32_t before = ctr_cur;
+		/* burn one OTP bit BEFORE the check */
+		if (P->ctr_burn(P->ctx) != 0 || ctr_refresh() != 0 ||
+		    !ctr_present || ctr_cur <= before) {
+			/* whatever was burnt is folded in on the next boot */
+			return PDKEY_INTERNAL;
+		}
+		ctr_fold(); /* the bit just burnt is this attempt's try */
+	} else {
+		R.tries_left--;
+	}
 	if (rec_save() != 0) {
-		R.tries_left++;
+		/* with a counter the burnt bit still counts on the next boot */
+		if (!ctr_present)
+			R.tries_left++;
 		return PDKEY_INTERNAL;
 	}
 	if (pin_open(pin, pin_len, mk_out) == 0) {
@@ -599,6 +678,34 @@ static int set_slot_ed(const uint8_t seed_in[32])
 /* response payload scratch */
 static uint8_t out[PDKEY_MAX_PAYLOAD];
 
+static uint32_t now(void)
+{
+	return P->now_ms ? P->now_ms(P->ctx) : 0;
+}
+
+/* ms until auto-lock, 0 when locked */
+static uint32_t lock_in_ms(void)
+{
+	uint32_t t, a, b;
+
+	if (!unlocked)
+		return 0;
+	t = now();
+	a = t - t_active;
+	b = t - t_unlock;
+	if (a >= PDKEY_IDLE_LOCK_MS || b >= PDKEY_ABS_LOCK_MS)
+		return 0;
+	a = PDKEY_IDLE_LOCK_MS - a;
+	b = PDKEY_ABS_LOCK_MS - b;
+	return a < b ? a : b;
+}
+
+void pdkey_core_poll(void)
+{
+	if (P && unlocked && P->now_ms && lock_in_ms() == 0)
+		lock_now();
+}
+
 static int need_presence(void)
 {
 	if (!P->presence || P->presence(P->ctx, PDKEY_PRESENCE_TIMEOUT_MS) != 1)
@@ -620,7 +727,13 @@ static int cmd_status(size_t plen, size_t *olen)
 	if (P->serial)
 		P->serial(P->ctx, out + 6);
 	put16(out + 14, PDKEY_FW_VERSION);
-	*olen = 16;
+	put16(out + 16, (uint16_t)(lock_in_ms() / 1000u));
+	if (!ctr_present)
+		put16(out + 18, 0xFFFFu);
+	else
+		put16(out + 18, (uint16_t)(ctr_worn() ? 0 :
+		      (ctr_max - ctr_cur > 0xFFFEu ? 0xFFFEu : ctr_max - ctr_cur)));
+	*olen = 20;
 	return PDKEY_OK;
 }
 
@@ -636,6 +749,8 @@ static int cmd_init(const uint8_t *p, size_t plen)
 		return PDKEY_BAD_LENGTH;
 	if (R.initialised)
 		return PDKEY_BAD_REQUEST;
+	if (ctr_worn())
+		return PDKEY_WIPED;
 	wipe_secrets();
 	if (rng(mk, 32) != 0 || pin_seal(pin, pin_len, mk) != 0) {
 		lock_now();
@@ -666,8 +781,10 @@ static int cmd_unlock(const uint8_t *p, size_t plen, size_t *olen)
 		return PDKEY_NOT_INITIALISED;
 	lock_now();
 	st = pin_check_counted(pin, pin_len, mk, &tries);
-	if (st == PDKEY_OK)
+	if (st == PDKEY_OK) {
 		unlocked = 1;
+		t_unlock = t_active = now();
+	}
 	else if (st == PDKEY_BAD_PIN) {
 		out[0] = tries;
 		*olen = 1;
@@ -950,6 +1067,7 @@ size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t c
 	if (!P || broken)
 		return pdkey_frame_build(resp, cap, PDKEY_INTERNAL, NULL, 0);
 
+	pdkey_core_poll();
 	st = pdkey_frame_parse(req, len, &cmd, &p, &plen);
 	if (st != 0)
 		return pdkey_frame_build(resp, cap, (uint8_t)st, NULL, 0);
@@ -970,6 +1088,10 @@ size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t c
 	case PDKEY_CMD_DELETE:    st = cmd_delete(p, plen); break;
 	default:                  st = PDKEY_BAD_REQUEST; break;
 	}
+	if (st == PDKEY_OK && unlocked &&
+	    (cmd == PDKEY_CMD_GENKEY || cmd == PDKEY_CMD_IMPORT ||
+	     cmd == PDKEY_CMD_SIGN || cmd == PDKEY_CMD_DELETE))
+		t_active = now(); /* idle timer restarts on a successful use */
 	if (st != PDKEY_OK && st != PDKEY_BAD_PIN)
 		olen = 0;
 	return pdkey_frame_build(resp, cap, (uint8_t)st, out, olen);

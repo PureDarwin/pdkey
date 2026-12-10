@@ -85,6 +85,42 @@ static void sim_serial(void *ctx, uint8_t serial[8])
 	memcpy(serial, s->serial, 8);
 }
 
+static uint32_t sim_now(void *ctx)
+{
+	pdkey_sim *s = ctx;
+	return s->now_ms;
+}
+
+static int sim_ctr_read(void *ctx, uint32_t *count, uint32_t *max)
+{
+	pdkey_sim *s = ctx;
+	if (!s->ctr_enabled)
+		return 0;
+	*count = s->ctr_count;
+	*max = s->ctr_max;
+	return 1;
+}
+
+static int sim_ctr_burn(void *ctx)
+{
+	pdkey_sim *s = ctx;
+	if (!s->ctr_enabled || s->ctr_count >= s->ctr_max)
+		return -1;
+	if (s->ctr_fail_burn) {
+		s->ctr_fail_burn = 0;
+		return -1;
+	}
+	s->ctr_count++;
+	return 0;
+}
+
+void pdkey_sim_enable_counter(pdkey_sim *s, uint32_t max)
+{
+	s->ctr_enabled = 1;
+	s->ctr_count = 0;
+	s->ctr_max = max;
+}
+
 void pdkey_sim_setup(pdkey_sim *s)
 {
 	memset(s, 0, sizeof(*s));
@@ -99,6 +135,9 @@ void pdkey_sim_setup(pdkey_sim *s)
 	s->plat.otp_dsk = sim_otp;
 	s->plat.presence = sim_presence;
 	s->plat.serial = sim_serial;
+	s->plat.now_ms = sim_now;
+	s->plat.ctr_read = sim_ctr_read;
+	s->plat.ctr_burn = sim_ctr_burn;
 	s->presence_answer = 1;
 	s->program_budget = -1;
 	memcpy(s->serial, "SIMPDKEY", 8);

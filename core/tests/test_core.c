@@ -66,7 +66,7 @@ static void reboot(void)
 
 static int status(int idx)
 {
-	if (cmd(PDKEY_CMD_STATUS, NULL, 0) != PDKEY_OK || resp_len != 16)
+	if (cmd(PDKEY_CMD_STATUS, NULL, 0) != PDKEY_OK || resp_len != PDKEY_STATUS_LEN)
 		return -1;
 	return resp_payload[idx];
 }
@@ -417,6 +417,180 @@ static void test_otp(void)
 	CHECK(status(0) == 0);
 }
 
+static int status16(int idx)
+{
+	if (cmd(PDKEY_CMD_STATUS, NULL, 0) != PDKEY_OK || resp_len != PDKEY_STATUS_LEN)
+		return -1;
+	return resp_payload[idx] | (resp_payload[idx + 1] << 8);
+}
+
+static void init_unlock_ctr(uint32_t max)
+{
+	pdkey_sim_setup(&sim);
+	pdkey_sim_enable_counter(&sim, max);
+	pdkey_core_init(&sim.plat);
+	pin_cmd(PDKEY_CMD_INIT, "123456");
+	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+}
+
+static void test_otp_replay(void)
+{
+	static uint8_t snap[PDKEY_SIM_FLASH_SIZE];
+	int i;
+
+	init_unlock_ctr(1000);
+	CHECK(sim.ctr_count == 1);
+	CHECK(status16(18) == 999);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	memcpy(snap, sim.flash, sizeof(snap)); /* tries 5, key present */
+	for (i = 0; i < 3; i++)
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_BAD_PIN);
+	CHECK(sim.ctr_count == 4);
+	/* roll the flash back: OTP says 3 tries were used since */
+	memcpy(sim.flash, snap, sizeof(snap));
+	reboot();
+	CHECK(status(0) == 1);
+	CHECK(status(3) == 2);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_BAD_PIN);
+	CHECK(resp_payload[0] == 1);
+	/* replay again: still only 1 */
+	memcpy(sim.flash, snap, sizeof(snap));
+	reboot();
+	CHECK(status(3) == 1);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_WIPED);
+	CHECK(status(0) == 0);
+	/* replaying the pre-wipe record after the wipe: no tries, wiped at boot */
+	memcpy(sim.flash, snap, sizeof(snap));
+	reboot();
+	CHECK(status(0) == 0);
+	CHECK(status(4) == 0);
+	/* a correct PIN resets the window */
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_BAD_PIN);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(status(3) == 5);
+	reboot();
+	CHECK(status(3) == 5);
+}
+
+static void test_otp_power_cut(void)
+{
+	uint32_t c;
+
+	init_unlock_ctr(1000);
+	sim.cut_cb = on_cut;
+	/* burn done, flash write cut: the try is consumed, even for a good PIN */
+	c = sim.ctr_count;
+	sim.program_budget = 0;
+	if (setjmp(cut_jmp) == 0) {
+		pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+		CHECK(!"power cut did not happen");
+	}
+	CHECK(sim.ctr_count == c + 1);
+	reboot();
+	CHECK(status(3) == 4);
+	/* cut also during the restore write after a correct PIN: still 4 - 1 */
+	sim.program_budget = 1;
+	if (setjmp(cut_jmp) == 0) {
+		pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+		CHECK(!"power cut did not happen");
+	}
+	reboot();
+	CHECK(status(3) == 3);
+	sim.cut_cb = NULL;
+	/* a failed burn: no PIN check at all, not even a correct one */
+	c = sim.ctr_count;
+	sim.ctr_fail_burn = 1;
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_INTERNAL);
+	CHECK(status(2) == 0);
+	CHECK(sim.ctr_count == c);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(status(3) == 5);
+}
+
+static void test_otp_exhaustion(void)
+{
+	int i;
+
+	init_unlock_ctr(6); /* INIT, then 1 bit used by UNLOCK */
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	for (i = 0; i < 5; i++)
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(sim.ctr_count == 6);
+	CHECK(status16(18) == 0);
+	/* no bit left: fail closed, wipe, even with the right PIN */
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_WIPED);
+	CHECK(status(0) == 0 && status(4) == 0);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_WIPED);
+	reboot();
+	CHECK(status(0) == 0);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_WIPED);
+}
+
+static void test_exhaustion_at_boot(void)
+{
+	init_unlock_ctr(3);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	sim.ctr_count = 3; /* used up elsewhere (or bits set by an attacker) */
+	reboot();
+	CHECK(status(0) == 0 && status(4) == 0);
+}
+
+static void sign0(int expect)
+{
+	uint8_t req[5] = { 0, 'a', 'b', 'c', 'd' };
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == expect);
+}
+
+#define MIN_MS (60u * 1000u)
+
+static void test_idle_lock(void)
+{
+	init_unlock();
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	sim.now_ms = 4 * MIN_MS;
+	sign0(PDKEY_OK);             /* restarts the idle timer */
+	CHECK(status16(16) == 300);
+	sim.now_ms = 8 * MIN_MS;     /* 4 min idle: STATUS does not refresh */
+	CHECK(status(2) == 1);
+	CHECK(status16(16) == 60);
+	sim.now_ms = 9 * MIN_MS - 1;
+	CHECK(status(2) == 1);
+	sim.now_ms = 9 * MIN_MS;
+	CHECK(status(2) == 0);
+	CHECK(status16(16) == 0);
+	sign0(PDKEY_LOCKED);
+	/* poll() alone locks too */
+	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	sim.now_ms += 6 * MIN_MS;
+	pdkey_core_poll();
+	sim.now_ms -= 6 * MIN_MS;    /* even if the clock was read again earlier */
+	CHECK(status(2) == 0);
+}
+
+static void test_absolute_lock(void)
+{
+	uint32_t t;
+
+	init_unlock();
+	sim.now_ms = 0xFFFFFFFFu - 10u * MIN_MS; /* also crosses the 2^32 wrap */
+	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	for (t = 1; t < 8; t++) {
+		sim.now_ms += 4 * MIN_MS;    /* used every 4 minutes */
+		sign0(PDKEY_OK);
+	}
+	CHECK(status(2) == 1);           /* 28 min */
+	CHECK(status16(16) == 120);
+	sim.now_ms += 2 * MIN_MS - 1;
+	CHECK(status(2) == 1);
+	sim.now_ms += 1;                 /* 30 min since UNLOCK */
+	sign0(PDKEY_LOCKED);
+	CHECK(status(2) == 0);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	sign0(PDKEY_OK);
+}
+
 int main(void)
 {
 #define RUN(t) do { int f = failures; t(); printf("%-22s %s\n", #t, f == failures ? "ok" : "FAIL"); } while (0)
@@ -430,6 +604,12 @@ int main(void)
 	RUN(test_rsa_genkey);
 	RUN(test_flash_tamper);
 	RUN(test_otp);
+	RUN(test_otp_replay);
+	RUN(test_otp_power_cut);
+	RUN(test_otp_exhaustion);
+	RUN(test_exhaustion_at_boot);
+	RUN(test_idle_lock);
+	RUN(test_absolute_lock);
 	printf("%d failure(s)\n", failures);
 	return failures ? 1 : 0;
 }

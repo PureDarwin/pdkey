@@ -60,6 +60,13 @@ extern "C" {
 
 #define PDKEY_PRESENCE_TIMEOUT_MS 10000u
 
+/* Auto-lock: idle since the last successful unlocked command, and absolute
+ * since UNLOCK. The only place these are defined. */
+#define PDKEY_IDLE_LOCK_MS   (5u * 60u * 1000u)
+#define PDKEY_ABS_LOCK_MS    (30u * 60u * 1000u)
+
+#define PDKEY_STATUS_LEN     20u
+
 /*
  * Platform hooks. All return 0 on success, nonzero on failure unless noted.
  *
@@ -96,6 +103,19 @@ typedef struct pdkey_platform {
 
 	/* 8-byte unique serial. */
 	void (*serial)(void *ctx, uint8_t serial[8]);
+
+	/* Monotonic milliseconds (wraps at 2^32). NULL = no auto-lock. */
+	uint32_t (*now_ms)(void *ctx);
+
+	/*
+	 * One-way PIN attempt counter (OTP thermometer on the device).
+	 * ctr_read: return 1 and set *count (bits burnt) and *max (capacity),
+	 * 0 if there is no counter (development mode), negative on error.
+	 * ctr_burn: burn exactly one more bit, 0 on success.
+	 * NULL = no counter.
+	 */
+	int (*ctr_read)(void *ctx, uint32_t *count, uint32_t *max);
+	int (*ctr_burn)(void *ctx);
 } pdkey_platform;
 
 /*
@@ -107,6 +127,9 @@ int pdkey_core_init(const pdkey_platform *plat);
 
 /* Drop the unlock state (USB reset / unplug). */
 void pdkey_core_reset(void);
+
+/* Apply the auto-lock timers; call often from the main loop. */
+void pdkey_core_poll(void);
 
 /*
  * Handle one request frame (`len` bytes at `req`), write one response frame

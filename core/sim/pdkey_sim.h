@@ -36,12 +36,27 @@ typedef struct pdkey_sim {
 	void (*cut_cb)(void *user);
 	void *cut_user;
 
+	/*
+	 * OTP attempt counter: off by default (development mode). When
+	 * ctr_enabled, ctr_count bits of ctr_max are burnt. ctr_fail_burn
+	 * makes the next burn fail without burning.
+	 */
+	int ctr_enabled;
+	uint32_t ctr_count, ctr_max;
+	int ctr_fail_burn;
+
+	/* clock: milliseconds, set by the test */
+	uint32_t now_ms;
+
 	unsigned programs, erases;
 	uint8_t serial[8];
 } pdkey_sim;
 
 /* Fill in callbacks, erase flash, no OTP DSK, presence pressed. */
 void pdkey_sim_setup(pdkey_sim *s);
+
+/* Enable the OTP attempt counter with `max` bits, none burnt. */
+void pdkey_sim_enable_counter(pdkey_sim *s, uint32_t max);
 
 /* Load fixed OTP DSK (provisioned = 1). */
 void pdkey_sim_set_otp(pdkey_sim *s, const uint8_t dsk[32]);
