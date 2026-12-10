@@ -128,3 +128,55 @@ the offline copy is the backup. There is no export command.
 - RP2350 secure boot signing of this firmware, OTP lockdown, SWD disable: a separate
   provisioning script, run by hand by the owner, documented in PROVISIONING.md, never run
   by the build.
+
+## Decisions
+
+Recorded by the device-side implementation (core/, firmware/), 2026-12-10.
+
+1. Max payload is 2048, not 1024. A 2048-bit PKCS#1 RSAPrivateKey DER is about
+   1190 bytes, so IMPORT slot 1 cannot fit in 1024. `PDKEY_MAX_PAYLOAD` in
+   core/pdkey_core.h is the source of truth. Ed25519 SIGN data stays <= 1000.
+2. CRC is CRC-16/CCITT-FALSE: poly 0x1021, init 0xFFFF, no reflection, no
+   xorout ("123456789" -> 0x29B1), stored little-endian at bytes 6..7.
+3. Error responses (bad magic, version, flags, crc, unknown cmd) carry status
+   BAD_REQUEST; a length field that disagrees with the received bytes gives
+   BAD_LENGTH. Their payload is empty. Only BAD_PIN carries a payload on error.
+4. Argon2i uses nb_blocks 256 (256 KiB), nb_passes 6, one lane, not 1024/3:
+   1 MiB does not fit in the RP2350's 520 KiB SRAM. The OTP DSK is the main
+   defence against offline guessing; Argon2i only slows it down.
+5. The PIN wraps a random 32-byte master key (MK): MK is sealed with
+   XChaCha20-Poly1305 under KEK = BLAKE2b-256(DSK || Argon2i(PIN, salt)), and
+   the slots are sealed under MK (AD = "pdkey-slot-" || slot). This gives a PIN
+   check even with no key present, and CHANGEPIN only re-wraps MK (new salt).
+6. The flash record (both copies) is authenticated with BLAKE2b keyed by the
+   DSK. A record that does not authenticate (corrupt, or a different DSK) is
+   ignored; with no valid copy the device reports initialised = 0.
+7. INIT leaves the device locked; the host sends UNLOCK next. INIT on an
+   initialised device returns BAD_REQUEST. PIN length outside 6..64 or a
+   malformed pin field returns BAD_LENGTH.
+8. PUBKEY works while locked (public keys are stored in clear, under the
+   record MAC). GENKEY, IMPORT, SIGN and DELETE need the device unlocked
+   (LOCKED otherwise) and then a button press. Argument and state checks
+   (SLOT_FULL, NO_KEY, bad DER, bad DigestInfo) happen before the press.
+   CHANGEPIN does not need UNLOCK (it checks the old PIN, which counts as a
+   try) but does need a press. A slot must be DELETEd before re-use.
+9. The 5th consecutive wrong PIN returns WIPED (not BAD_PIN). After that the
+   device reports initialised = 0, tries_left = 5 and needs INIT.
+10. Slot 1 public key: u16 modulus length (256) little-endian, modulus
+    big-endian, then the exponent as u32 little-endian, like every other
+    protocol integer. IMPORT accepts any valid 2048-bit key; GENKEY uses 65537.
+11. SIGN slot 1 must be exactly 51 bytes and start with the SHA-256
+    DigestInfo prefix 3031300d060960864801650304020105000420, else
+    BAD_LENGTH / BAD_REQUEST.
+12. Responses whose length is a multiple of 64 are not followed by a ZLP; the
+    host reads 64-byte packets until it has 8 + length bytes. A partial
+    request frame idle for 1 s is dropped. GENKEY slot 1 (RSA keygen on the
+    M33) can take a minute or more: host timeouts must allow it.
+13. OTP DSK: 16 ECC rows starting at row 0xC00 (page 48). All zero = not
+    provisioned (flash DSK, provisioned = 0). An OTP read error does NOT fall
+    back to the flash DSK: the device answers INTERNAL to everything.
+14. User presence needs a fresh press: the BOOT button must be seen released
+    during the 10 s window before a press counts.
+15. Randomness on the device: BLAKE2b over raw TRNG ROSC samples (1536 bits
+    per 32 output bytes) plus pico_rand output and a counter. pico_rand alone
+    is a seeded xoroshiro and is not used on its own for key material.
