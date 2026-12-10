@@ -197,10 +197,22 @@ Locks take effect at the next reset. After this, picotool can never read the DSK
 		done
 		[ "$v" -ne 0 ] || die "page 48 is blank: run 'dsk' first"
 	fi
-	run "$PICOTOOL" otp set -r PAGE48_LOCK1 "$LOCK_DSK"
-	for p in $CTR_PAGES $RB_PAGE; do
-		run "$PICOTOOL" otp set -r "PAGE${p}_LOCK1" "$LOCK_CTR"
-	done
+	# picotool cannot write the lock rows of pages 32..63 directly on RP2350 A2 (erratum RP2350-E15), so the locks
+	# go through picotool otp permissions, which runs a small helper on the chip itself. The same path works on A4.
+	# lock_s/lock_ns/lock_bl: 0 read-write, 1 read-only, 3 inaccessible (the same bits as LOCK_DSK and LOCK_CTR)
+	local json
+	json=$(mktemp "${TMPDIR:-/tmp}/pdkey-perms.XXXXXX.json")
+	{
+		printf '{\n  "48": { "no_key_state": 0, "key_r": 0, "key_w": 0, "lock_bl": 3, "lock_ns": 3, "lock_s": 1 }'
+		for p in $CTR_PAGES $RB_PAGE; do
+			printf ',\n  "%s": { "no_key_state": 0, "key_r": 0, "key_w": 0, "lock_bl": 0, "lock_ns": 3, "lock_s": 0 }' "$p"
+		done
+		printf '\n}\n'
+	} > "$json"
+	say "permissions file:"; cat "$json"
+	run "$PICOTOOL" otp permissions "$json"
+	rm -f "$json"
+	say "Locks written. They take effect at the next reset: unplug and replug the stick."
 }
 
 # ---- secure-boot ----
