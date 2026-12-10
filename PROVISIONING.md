@@ -1,0 +1,264 @@
+# pdkey provisioning (RP2350 A4, "RP2350 USB" board)
+
+This turns a development stick into the release key: DSK in OTP, OTP pages
+locked, secure boot on, debug off. It is done once, by hand, by the owner,
+with `tools/provision.sh`. Nothing here runs in the nix build or the tests.
+
+Steps marked IRREVERSIBLE burn OTP. OTP bits never clear again. A mistake
+there can only be fixed by using a new stick.
+
+## Before you start
+
+- **Have a second stick.** Rehearse the full procedure on it first, including
+  the irreversible steps, before you provision the real one. A spare also
+  means a lost PIN or a dead stick does not stop a release.
+- **Prepare an offline machine** (no network) for the boot key and the
+  release keys. It needs `picotool` 2.3.1, `openssl`, `jq` and the `pdkey`
+  tools. All of these come from this repo's flake and nixpkgs.
+- **Build the firmware:** `nix build .#firmware` gives `pdkey.elf` and
+  `pdkey.uf2`, unsigned.
+- **Rehearse the release flow in development mode.** On an unprovisioned
+  stick, load the unsigned `pdkey.uf2` (hold BOOT, plug in, copy it to the
+  drive or use `picotool load -x`). Then, with test keys only:
+  `pdkey init`, `pdkey genkey 0`, `pdkey genkey 1`, `pdkey status`
+  (it shows `provisioned: no (development)`), and sign something with
+  `ssh-keygen -Y sign` and `openssl` through the PKCS#11 module. Keys made
+  now die at step 4: when the DSK appears in OTP, the device reads its old
+  flash record as foreign and shows itself uninitialised.
+
+Every command accepts `--dry-run`, which prints the exact `picotool` commands
+and touches nothing. Read the dry run of each step before running it for real.
+For every OTP step the script first prints exactly what it will write and
+asks `y/N`.
+
+## The order
+
+| # | command | OTP? | reversible? |
+|---|---------|------|-------------|
+| 1 | `provision.sh bootkey <keydir>` | no | yes |
+| 2 | `provision.sh seal <keydir> pdkey.elf <outdir>` | no | yes |
+| 3 | `provision.sh flash-dev <outdir>/pdkey-signed.uf2` | no | yes |
+| 4 | `provision.sh dsk` | yes | **IRREVERSIBLE** |
+| 5 | `provision.sh lock-pages` | yes | **IRREVERSIBLE** |
+| 6 | check with `pdkey status`: provisioned = yes | no | - |
+| 7 | `provision.sh secure-boot <outdir>/otp.json` | yes | **IRREVERSIBLE** |
+| 8 | `provision.sh verify <outdir>/otp.json` | no | - |
+| 9 | release key setup (below) | no | - |
+
+Steps 3 to 8 need the stick in BOOTSEL: hold BOOT while plugging it in. In
+step 6, plug it in normally.
+
+### 1. bootkey
+
+Generates `bootkey.pem`, a secp256k1 key, on the offline machine. Keep it
+offline, with at least two copies on separate media. The firmware is signed
+with this key. The chip's OTP holds only the SHA-256 of the public key.
+
+### 2. seal
+
+Signs the firmware with `picotool seal --sign`, with version 1.0 and
+rollback version 1 (see "Updates and rollback"). The command checks that
+`picotool info -a` reports `signature: verified` and that `otp.json`
+contains the boot key hash. The build never sees the key: it makes the
+unsigned ELF, and sealing happens here.
+
+### 3. flash-dev
+
+Loads the sealed image with `picotool load -x`. Nothing in OTP changes. Before
+secure boot, the bootrom runs signed and unsigned images alike, so this tests
+that the signed build works on this stick. Run `pdkey status` and a test
+init/genkey/sign. Do not continue until this works.
+
+### 4. dsk (IRREVERSIBLE)
+
+Writes 32 random bytes (the device storage key) as 16 ECC rows 0xC00..0xC0F
+(page 48). It first checks that the rows are blank. It then writes, reads
+back and compares, and erases the RAM copy (`/dev/shm`). The DSK is never
+shown and never stored, by design: no copy of it exists anywhere. The keys
+are backed up as offline copies of the private keys themselves (step 9),
+not through the DSK.
+
+From now on `pdkey status` shows `provisioned: yes`. The stick also starts
+using the OTP PIN attempt counter (pages 49..56).
+
+### 5. lock-pages (IRREVERSIBLE)
+
+Each page lock byte has three parts. LOCK_S is the Secure-world access,
+LOCK_NS the Non-secure access, and LOCK_BL the USB bootloader (picotool)
+access.
+
+| page | what | LOCK_S | LOCK_NS | LOCK_BL | LOCK1 row |
+|------|------|--------|---------|---------|-----------|
+| 48 | DSK | read-only | none | none | 0x3d3d3d |
+| 49..56 | PIN attempt counter | read-write | none | read-only | 0x1c1c1c |
+| 57 | rollback version rows | read-write | none | read-only | 0x1c1c1c |
+
+- **Page 48:** the firmware runs in the Secure world and only reads the DSK.
+  Non-secure code has no business with it. With PICOBOOT kept on, the
+  bootloader must not be able to read it: LOCK_BL "inaccessible" makes the
+  bootrom refuse `picotool otp get` on it.
+- **Pages 49..56:** the firmware (Secure) burns one bit per PIN attempt, so
+  it needs read-write. Non-secure needs nothing. The bootloader gets
+  read-only, so `picotool otp get` can still show how many lifetime
+  attempts are left. The counter is not secret, and read-only means nobody
+  can burn bits over USB.
+- **Page 57:** the bootrom, running Secure, burns these rows when a firmware
+  with a higher rollback version boots, so it needs Secure read-write.
+
+The locks take effect at the next reset. The script refuses to run if page 48
+is still blank.
+
+### 6. Check
+
+Plug in normally. `pdkey status` must show `provisioned: yes (OTP)` and
+`OTP counter: 12288 PIN attempts left` (or a few fewer if you already tried a
+PIN). Then run `pdkey init` (with the real PIN) and `pdkey unlock`. The
+unlock must succeed, and the counter must have dropped by exactly 1: this
+proves the firmware can still burn counter bits after the page locks. If the
+stick answers with INTERNAL errors, it cannot read or write its OTP. Stop
+and do not run step 7.
+
+On the rehearsal stick, this check is the most important one: it is the
+first time the page locks and the firmware meet on real silicon.
+
+### 7. secure-boot (IRREVERSIBLE)
+
+In this order:
+
+1. Write the boot key hash and KEY_VALID from `otp.json` (with `picotool otp load`).
+2. Set KEY_INVALID for key slots 1..3, so nobody can add another boot key later.
+3. Lock page 2 (the boot key page) read-only for everyone.
+4. Set BOOT_FLAGS0 DISABLE_BOOTSEL_USB_MSD_IFC, DISABLE_BOOTSEL_UART_BOOT and
+   DISABLE_OTP_BOOT.
+5. Set CRIT1 GLITCH_DETECTOR_ENABLE. The sensitivity stays at the default 0.
+   It can be raised later (OTP bits only go up), but too high a sensitivity
+   can reset a stick on a noisy USB port, and that could not be undone.
+6. Set CRIT1 SECURE_BOOT_ENABLE.
+7. Set CRIT1 SECURE_DEBUG_DISABLE and DEBUG_DISABLE.
+
+What this means:
+- **Only signed images run.** From the next boot, the bootrom only runs
+  images signed with your boot key, and RISC-V is off.
+- **SWD is gone for good.** No debugger can ever read RAM or the DSK.
+- **The drag-and-drop drive and UART boot are gone.** BOOTSEL still offers
+  PICOBOOT, for signed updates only.
+
+Why PICOBOOT stays on (the owner's decision): it is the only way to install
+a fixed firmware. With secure boot on, it cannot run unsigned code. With the
+page locks, it cannot read the DSK or burn counter bits. It can still read
+and erase the external flash. The flash content is encrypted and MACed, so a
+read only shows ciphertext, and an erase is a denial of service for someone
+who already holds the stick.
+
+### 8. verify
+
+Reads back every field written in steps 5 and 7 with `picotool otp get`, and
+compares each with the expected value. It also checks that the DSK row can
+no longer be read over PICOBOOT. Every line must say `ok`.
+
+## Updates and rollback
+
+To install a new firmware:
+
+    provision.sh update <keydir> pdkey.elf <outdir> [rollback]
+
+This seals the new ELF with the boot key and loads it over PICOBOOT. Hold
+BOOT while plugging in first, then the script reboots the stick. The bootrom
+checks the signature at every boot. An image that is unsigned, or signed with
+any other key, is refused, and the stick stays in BOOTSEL.
+
+**Rollback version: recommended yes,** and the script always seals with one.
+PICOBOOT stays on, so without a rollback version anyone holding the stick
+could load an older signed firmware back, including one with a known bug that
+leaks keys or PIN attempts. With `--rollback N`, the bootrom burns N into the
+OTP rows 0xE40, 0xE43, 0xE46, 0xE49 (page 57) the first time the image boots.
+It also sets BOOT_FLAGS0.ROLLBACK_REQUIRED, and after that it refuses any
+image with a lower version.
+
+- Start at 1.
+- Raise the number only for security fixes, since the rows hold at most 96
+  versions. A normal feature update can keep the same rollback version.
+- Raising it is permanent: older images can never boot again.
+
+## Recovery
+
+- **Lost boot key:** no recovery. The stick keeps working with its current
+  firmware but can never take new firmware. Get a new stick when an update
+  is needed.
+- **Lost PIN, 5 wrong PINs (wiped), or the 12288 lifetime attempts used
+  up:** the stick wipes its slots. Provision a new stick and import the keys
+  from the offline backup. A stick whose counter is used up refuses INIT
+  forever.
+- **Dead or lost stick:** the same, a new stick plus the offline backup.
+  Without that backup the release keys are gone, which is why keys are
+  imported rather than generated on the stick (below).
+
+## Release key setup
+
+Generate the keys on the offline machine and import them, rather than using
+`pdkey genkey`:
+- **Backup:** with import, an offline backup exists. `genkey` keys never
+  leave the stick, so losing or wiping the stick would mean new keys,
+  a new Secure Boot db and MOK enrolment, and new allowed_signers for every
+  user.
+- **Isolation:** the offline copy lives on an encrypted disk that is never
+  connected to a networked machine. It is needed again only to set up a
+  replacement stick.
+
+On the offline machine:
+
+    # slot 0: Ed25519 seed (32 raw bytes)
+    head -c 32 /dev/urandom > release-ed25519.seed
+    # slot 1: RSA-2048 as PKCS#1 DER
+    openssl genrsa -traditional -out db-rsa.pem 2048
+    openssl rsa -in db-rsa.pem -traditional -outform DER -out db-rsa.der
+
+Keep these files, plus a second copy, on the offline media. Then, with the
+provisioned stick:
+
+    pdkey init                       # choose the PIN
+    pdkey import 0 release-ed25519.seed
+    pdkey import 1 db-rsa.der
+    pdkey status                     # slot 0 and slot 1: key
+
+The `pdkey import` command line follows host/pdkey.c (decision 19 in
+PROTOCOL.md). Both commands need a press of the BOOT button.
+
+**MOK / db certificate (slot 1)** goes through OpenSSL with pkcs11-provider.
+Use an `openssl.cnf` like the one in `tests/run-tools.sh`, with
+`pkcs11-module-path` set to `pdkey-pkcs11.so`:
+
+    export OPENSSL_CONF=pdkey-openssl.cnf
+    KEY="pkcs11:token=pdkey;object=pdkey%20secure%20boot%20rsa2048;type=private"
+    openssl req -new -x509 -key "$KEY" -sha256 -days 3650 \
+        -subj "/CN=PureDarwin Secure Boot" -out PUREDARWIN.pem
+    openssl x509 -in PUREDARWIN.pem -outform DER -out PUREDARWIN.cer
+
+Copy `PUREDARWIN.cer` to PureDarwin's `nix/secureboot/PUREDARWIN.cer`.
+Releases then sign loaders with:
+
+    systemd-sbsign sign --private-key-source=provider:pkcs11 \
+        --private-key="$KEY" --certificate=PUREDARWIN.pem ...
+
+**SSH release key (slot 0):**
+
+    pdkey pubkey 0 > release-key.pub          # "ssh-ed25519 AAAA... pdkey"
+    printf 'release@puredarwin.org namespaces="puredarwin-release" %s\n' \
+        "$(cut -d' ' -f1,2 release-key.pub)" > allowed_signers
+
+Put these in PureDarwin's `tools/release/release-key.pub` and
+`tools/release/allowed_signers`. To sign:
+`ssh-keygen -Y sign -n puredarwin-release` through ssh-agent with the PKCS#11
+module (`ssh-add -s pdkey-pkcs11.so`). To check a release:
+`ssh-keygen -Y verify -f allowed_signers -I release@puredarwin.org -n puredarwin-release`.
+
+## OTP map used by pdkey
+
+| rows | page | use | written by |
+|------|------|-----|------------|
+| 0x080..0x08F | 2 | BOOTKEY0 (boot key hash) | secure-boot |
+| 0x040.., 0x048.., 0x04B.. | 1 | CRIT1, BOOT_FLAGS0/1 | secure-boot |
+| 0xC00..0xC0F | 48 | DSK (ECC) | dsk |
+| 0xC40..0xE3F | 49..56 | PIN attempt counter, raw thermometer | firmware |
+| 0xE40..0xE4B | 57 | rollback version (4 RBIT3 entries) | bootrom |
+| 0xF83.., 0xF85.., 0xFE1..0xFF3 | 63 | page locks | lock-pages, secure-boot |
