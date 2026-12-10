@@ -12,6 +12,16 @@ CFLAGS += -std=gnu11 -Wall -Wextra -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2
 LIBUSB_CFLAGS ?= $(shell pkg-config --cflags libusb-1.0)
 LIBUSB_LIBS ?= $(shell pkg-config --libs libusb-1.0)
 PREFIX ?= /usr/local
+UNAME_S := $(shell uname -s)
+
+# The PKCS#11 module keeps the name pdkey-pkcs11.so on every platform:
+# OpenSSH and pkcs11-provider dlopen() any path, and OpenSC uses .so on
+# macOS too. On macOS it is a Mach-O dynamic library.
+ifeq ($(UNAME_S),Darwin)
+SHARED_LDFLAGS = -dynamiclib -Wl,-undefined,error
+else
+SHARED_LDFLAGS = -shared -Wl,-z,defs -Wl,-z,now -Wl,-z,relro
+endif
 
 ifneq ($(CORE_PREFIX),)
 CORE_CFLAGS ?= -I$(CORE_PREFIX)/include
@@ -40,7 +50,7 @@ pdkey: pdkey.o libpdkey.a
 	$(CC) $(CFLAGS) -o $@ pdkey.o libpdkey.a $(CORE_LIBS) $(LIBUSB_LIBS) $(LDFLAGS)
 
 pdkey-pkcs11.so: pdkey_pkcs11.o libpdkey.a
-	$(CC) $(CFLAGS) -shared -Wl,-z,defs -Wl,-z,now -Wl,-z,relro -o $@ pdkey_pkcs11.o libpdkey.a \
+	$(CC) $(CFLAGS) $(SHARED_LDFLAGS) -o $@ pdkey_pkcs11.o libpdkey.a \
 		$(CORE_LIBS) $(LIBUSB_LIBS) -lpthread $(LDFLAGS)
 
 install: all

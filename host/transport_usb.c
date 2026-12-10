@@ -177,7 +177,10 @@ int pdkey_transport_usb_open(struct pdkey_transport *t, const char *serial)
 			rc = PDKEY_E_IO;
 			continue;
 		}
-		libusb_set_auto_detach_kernel_driver(c->h, 1);
+		/* Linux: detach a kernel driver if one claimed the interface. macOS has no
+		   kernel driver on a vendor-class interface and answers NOT_SUPPORTED,
+		   which is fine, so the result is ignored. */
+		(void)libusb_set_auto_detach_kernel_driver(c->h, 1);
 		if (libusb_claim_interface(c->h, c->iface)) {
 			libusb_close(c->h);
 			c->h = NULL;

@@ -25,7 +25,14 @@
 #include <time.h>
 #include <unistd.h>
 
+#ifdef __APPLE__
+/* A shared library on macOS cannot reference environ directly. */
+#include <crt_externs.h>
+#define host_environ (*_NSGetEnviron())
+#else
 extern char **environ;
+#define host_environ environ
+#endif
 
 #define EXPORT __attribute__((visibility("default")))
 #define MAX_SESSIONS 16
@@ -202,7 +209,8 @@ static CK_RV refresh(void)
 /*
  * Tell the user to press BOOT: on the controlling terminal if there is one
  * (never the host program's stdout/stderr), and as a desktop notification
- * through notify-send if it happens to be installed. Returns the notifier
+ * through notify-send (Linux, with a display) or osascript (macOS) if it is
+ * there. Returns the notifier
  * pid (to reap after the signature) or -1.
  */
 static void tty_say(const char *msg)
@@ -217,18 +225,26 @@ static void tty_say(const char *msg)
 static pid_t prompt_presence(void)
 {
 	tty_say("pdkey: press the BOOT button on the stick\n");
+#ifdef __APPLE__
+	char *argv[] = {"/usr/bin/osascript", "-e",
+	                "display notification \"Press the BOOT button on the stick\" with title \"pdkey\"",
+	                NULL};
+	if (access(argv[0], X_OK))
+		return -1;
+#else
 	if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"))
 		return -1;
-	posix_spawn_file_actions_t fa;
-	pid_t pid = -1;
 	char *argv[] = {"notify-send", "-a", "pdkey", "pdkey",
 	                "Press the BOOT button on the stick", NULL};
+#endif
+	posix_spawn_file_actions_t fa;
+	pid_t pid = -1;
 	if (posix_spawn_file_actions_init(&fa))
 		return -1;
 	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
 	posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
 	posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
-	if (posix_spawnp(&pid, "notify-send", &fa, NULL, argv, environ))
+	if (posix_spawnp(&pid, argv[0], &fa, NULL, argv, host_environ))
 		pid = -1;
 	posix_spawn_file_actions_destroy(&fa);
 	return pid;
@@ -412,7 +428,9 @@ static CK_RV C_Initialize(CK_VOID_PTR args)
 		ntok = 0;
 		cur = NULL;
 		if (!pin_mem_locked && mlock(pin_mem, sizeof(pin_mem)) == 0) {
-			madvise(pin_mem, sizeof(pin_mem), MADV_DONTDUMP);
+#ifdef MADV_DONTDUMP
+			madvise(pin_mem, sizeof(pin_mem), MADV_DONTDUMP); /* Linux only */
+#endif
 			pin_mem_locked = 1;
 		}
 	}
