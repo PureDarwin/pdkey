@@ -1,5 +1,9 @@
 # pdkey
 
+The RP2350 firmware behind PureDarwin's hardware security key signing. The RP2350 A4 stepping
+is recommended: A2 chips are open to cheap glitch attacks on their OTP, so on A2 the
+passphrase is the main protection (see PROVISIONING.md).
+
 A USB release-signing key for PureDarwin, built on the Raspberry Pi RP2350. The stick
 holds an Ed25519 key (SSH signatures for git tags and SHA256SUMS) and an RSA-2048 key
 (UEFI Secure Boot), never exports them, and signs only after a passphrase unlock and a
@@ -28,11 +32,6 @@ Firmware is built unsigned. `tools/provision.sh seal` signs it with an offline b
 
 ## Licence
 
-pdkey's own code: MPL-2.0 OR BSD-2-Clause. Fetched at build time, under their own
-licences:
-- Monocypher 4.0.2 (BSD-2-Clause or CC0)
-- Mbed TLS 3.6 (Apache-2.0)
-- pico-sdk (BSD-3-Clause)
-- TinyUSB (MIT)
-
-`firmware/ws2812.pio` comes from pico-examples (BSD-3-Clause).
+pdkey's own code is MPL-2.0 OR BSD-2-Clause, at your choice. The firmware also contains
+Monocypher, Mbed TLS, the pico-sdk and TinyUSB under their own licences. `LICENSES/` has every
+licence text and `LICENSES/README.md` says what applies where.
