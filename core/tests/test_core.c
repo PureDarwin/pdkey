@@ -626,6 +626,61 @@ static void test_passphrase_rules(void)
 	}
 }
 
+static void test_passphrase_mode(void)
+{
+	uint8_t req[5] = { 0, 'a', 'b', 'c', 'd' };
+
+	pdkey_sim_setup(&sim);
+	sim.plat.presence_mode = PDKEY_PRESENCE_PASSPHRASE;
+	pdkey_core_init(&sim.plat);
+	CHECK(status(21) == PDKEY_PRESENCE_PASSPHRASE);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_OK);
+	/* no unlock: refused */
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_LOCKED);
+	/* one operation per unlock, no button involved */
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	CHECK(status(2) == 0);
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_LOCKED);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_OK);
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_LOCKED);
+	/* a failed operation also uses up the unlock */
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_SLOT_FULL);
+	CHECK(status(2) == 0);
+	/* an unused unlock lapses after 5 s */
+	sim.now_ms = 1000;
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	sim.now_ms += PDKEY_ONE_OP_UNLOCK_MS - 1;
+	CHECK(status(2) == 1);
+	sim.now_ms += 1;
+	CHECK(status(2) == 0);
+	CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_LOCKED);
+	/* CHANGEPIN still needs the old passphrase, no button */
+	CHECK(changepin(PASS2, PASS3) == PDKEY_BAD_PIN);
+	CHECK(changepin(PASS1, PASS3) == PDKEY_OK);
+	CHECK(sim.presence_calls == 0);
+	/* the wrong-passphrase wipe still applies */
+	{
+		int i;
+		for (i = 0; i < 4; i++)
+			CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_BAD_PIN);
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_WIPED);
+	}
+}
+
+static void test_button_mode_status(void)
+{
+	fresh();
+	CHECK(status(21) == PDKEY_PRESENCE_BUTTON);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
+	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
+	CHECK(status(2) == 1); /* button mode: still unlocked after an operation */
+	CHECK(sim.presence_calls == 1);
+}
+
 int main(void)
 {
 #define RUN(t) do { int f = failures; t(); printf("%-22s %s\n", #t, f == failures ? "ok" : "FAIL"); } while (0)
@@ -646,6 +701,8 @@ int main(void)
 	RUN(test_idle_lock);
 	RUN(test_absolute_lock);
 	RUN(test_passphrase_rules);
+	RUN(test_passphrase_mode);
+	RUN(test_button_mode_status);
 	printf("%d failure(s)\n", failures);
 	return failures ? 1 : 0;
 }

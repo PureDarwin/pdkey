@@ -67,7 +67,18 @@ extern "C" {
 #define PDKEY_IDLE_LOCK_MS   (5u * 60u * 1000u)
 #define PDKEY_ABS_LOCK_MS    (30u * 60u * 1000u)
 
-#define PDKEY_STATUS_LEN     21u
+/*
+ * Presence modes (platform field presence_mode, STATUS byte 21).
+ * BUTTON: GENKEY, IMPORT, SIGN, DELETE, CHANGEPIN need a BOOT press.
+ * PASSPHRASE: no button; an UNLOCK allows exactly one GENKEY, IMPORT, SIGN
+ * or DELETE, then the device locks; an unused unlock lapses after
+ * PDKEY_ONE_OP_UNLOCK_MS. For headless hosts.
+ */
+#define PDKEY_PRESENCE_BUTTON     0u
+#define PDKEY_PRESENCE_PASSPHRASE 1u
+#define PDKEY_ONE_OP_UNLOCK_MS    5000u
+
+#define PDKEY_STATUS_LEN     22u
 
 /* STATUS chip_stepping: RP2350 revision (2 = A2, 4 = A4), or this for no chip */
 #define PDKEY_STEPPING_NONE  0xFFu
@@ -124,6 +135,9 @@ typedef struct pdkey_platform {
 
 	/* Chip stepping for STATUS (2 = A2, 4 = A4). NULL = PDKEY_STEPPING_NONE. */
 	uint8_t (*stepping)(void *ctx);
+
+	/* PDKEY_PRESENCE_BUTTON or PDKEY_PRESENCE_PASSPHRASE (fixed at build). */
+	uint8_t presence_mode;
 } pdkey_platform;
 
 /*

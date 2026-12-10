@@ -145,6 +145,7 @@ void pdkey_sim_setup(pdkey_sim *s)
 	s->plat.ctr_read = sim_ctr_read;
 	s->plat.ctr_burn = sim_ctr_burn;
 	s->plat.stepping = sim_stepping;
+	s->plat.presence_mode = PDKEY_PRESENCE_BUTTON;
 	s->stepping = PDKEY_STEPPING_NONE;
 	s->presence_answer = 1;
 	s->program_budget = -1;

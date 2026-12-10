@@ -709,6 +709,8 @@ static uint32_t lock_in_ms(void)
 	t = now();
 	a = t - t_active;
 	b = t - t_unlock;
+	if (P->presence_mode == PDKEY_PRESENCE_PASSPHRASE)
+		return b >= PDKEY_ONE_OP_UNLOCK_MS ? 0 : PDKEY_ONE_OP_UNLOCK_MS - b;
 	if (a >= PDKEY_IDLE_LOCK_MS || b >= PDKEY_ABS_LOCK_MS)
 		return 0;
 	a = PDKEY_IDLE_LOCK_MS - a;
@@ -724,6 +726,8 @@ void pdkey_core_poll(void)
 
 static int need_presence(void)
 {
+	if (P->presence_mode == PDKEY_PRESENCE_PASSPHRASE)
+		return PDKEY_OK; /* the one-operation unlock stands in for the button */
 	if (!P->presence || P->presence(P->ctx, PDKEY_PRESENCE_TIMEOUT_MS) != 1)
 		return PDKEY_CONFIRM_TIMEOUT;
 	return PDKEY_OK;
@@ -750,6 +754,7 @@ static int cmd_status(size_t plen, size_t *olen)
 		put16(out + 18, (uint16_t)(ctr_worn() ? 0 :
 		      (ctr_max - ctr_cur > 0xFFFEu ? 0xFFFEu : ctr_max - ctr_cur)));
 	out[20] = P->stepping ? P->stepping(P->ctx) : PDKEY_STEPPING_NONE;
+	out[21] = P->presence_mode;
 	*olen = PDKEY_STATUS_LEN;
 	return PDKEY_OK;
 }
@@ -1113,6 +1118,10 @@ size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t c
 	    (cmd == PDKEY_CMD_GENKEY || cmd == PDKEY_CMD_IMPORT ||
 	     cmd == PDKEY_CMD_SIGN || cmd == PDKEY_CMD_DELETE))
 		t_active = now(); /* idle timer restarts on a successful use */
+	if (P->presence_mode == PDKEY_PRESENCE_PASSPHRASE &&
+	    (cmd == PDKEY_CMD_GENKEY || cmd == PDKEY_CMD_IMPORT ||
+	     cmd == PDKEY_CMD_SIGN || cmd == PDKEY_CMD_DELETE))
+		lock_now(); /* one key operation per unlock, whatever its outcome */
 	if (st != PDKEY_OK && st != PDKEY_BAD_PIN)
 		olen = 0;
 	return pdkey_frame_build(resp, cap, (uint8_t)st, out, olen);
