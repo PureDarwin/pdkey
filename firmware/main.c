@@ -10,6 +10,7 @@
 
 #include "pdkey_core.h"
 #include "platform.h"
+#include "led.h"
 
 #define RX_IDLE_TIMEOUT_MS 1000u
 
@@ -83,6 +84,12 @@ static void poll_rx(void)
 	{
 		size_t r = pdkey_core_handle(rx, rx_len, tx, sizeof(tx));
 		rx_len = 0;
+		/* red for a refused passphrase (the button cues are in platform.c) */
+		if (r >= PDKEY_HDR_LEN && (tx[2] == PDKEY_BAD_PIN || tx[2] == PDKEY_WIPED)) {
+			send_frame(tx, r);
+			led_flash(LED_RED, 800);
+			return;
+		}
 		send_frame(tx, r);
 	}
 }

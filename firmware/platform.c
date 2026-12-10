@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "platform.h"
+#include "led.h"
 
 #include "pico/stdlib.h"
 #include "pico/bootrom.h"
@@ -51,9 +52,6 @@
 
 static bool dsk_in_otp;
 
-#ifdef PICO_DEFAULT_LED_PIN
-#define LED_PIN PICO_DEFAULT_LED_PIN
-#endif
 
 /* ---- storage ---------------------------------------------------------- */
 
@@ -265,14 +263,6 @@ static bool __no_inline_not_in_flash_func(bootsel_pressed)(void)
 	return pressed;
 }
 
-static void led(bool on)
-{
-#ifdef LED_PIN
-	gpio_put(LED_PIN, on);
-#else
-	(void)on;
-#endif
-}
 
 /*
  * Wait for a fresh press: the button must be seen released first, so a
@@ -289,10 +279,10 @@ static int presence(void *ctx, uint32_t timeout_ms)
 	while (!time_reached(end)) {
 		tud_task(); /* keep the USB stack serviced; data only queues */
 		t = to_ms_since_boot(get_absolute_time());
-		led(((t / 125u) & 1u) != 0);
+		led_set(((t / 125u) & 1u) ? LED_BLUE : LED_OFF);
 		if (bootsel_pressed()) {
 			if (seen_release && ++hits >= 3) { /* ~30 ms debounce */
-				led(false);
+				led_flash(LED_GREEN, 300);
 				return 1;
 			}
 		} else {
@@ -301,7 +291,7 @@ static int presence(void *ctx, uint32_t timeout_ms)
 		}
 		sleep_ms(10);
 	}
-	led(false);
+	led_flash(LED_RED, 800);
 	return 0;
 }
 
@@ -333,9 +323,5 @@ const pdkey_platform pdkey_rp2350_platform = {
 
 void pdkey_platform_setup(void)
 {
-#ifdef LED_PIN
-	gpio_init(LED_PIN);
-	gpio_set_dir(LED_PIN, GPIO_OUT);
-	led(false);
-#endif
+	led_init();
 }
