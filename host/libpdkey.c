@@ -161,6 +161,7 @@ int pdkey_get_status(struct pdkey_dev *d, struct pdkey_status_info *st)
 	st->fw_version = (uint16_t)(b[14] | (b[15] << 8));
 	st->lock_in_s = (uint16_t)(b[16] | (b[17] << 8));
 	st->attempts_left = (uint16_t)(b[18] | (b[19] << 8));
+	st->chip_stepping = n > 20 ? b[20] : 0xFF;
 	return 0;
 }
 
@@ -326,6 +327,7 @@ const char *pdkey_strerror(int rc)
 	case PDKEY_INTERNAL: return "internal device error";
 	case PDKEY_NOT_INITIALISED: return "device not initialised";
 	case PDKEY_CONFIRM_TIMEOUT: return "no button press (confirm timeout)";
+	case PDKEY_PIN_TOO_SHORT: return "passphrase too short (at least 20 bytes)";
 	case PDKEY_E_ARG: return "invalid argument";
 	case PDKEY_E_IO: return "transport error";
 	case PDKEY_E_NODEV: return "no pdkey device found";

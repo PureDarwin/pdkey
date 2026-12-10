@@ -91,12 +91,18 @@ static int read_pin(const char *prompt, char *buf, size_t cap)
 static int read_new_pin(char *buf, size_t cap)
 {
 	char again[PDKEY_PIN_MAX + 2];
-	int n = read_pin("New PIN: ", buf, cap);
+	int n = read_pin("New passphrase: ", buf, cap);
 	if (n < 0)
 		return -1;
+	if (n < PDKEY_PASS_MIN) {
+		pdkey_wipe(buf, cap);
+		fprintf(stderr, "pdkey: the passphrase must be at least %d bytes; "
+		        "use 6 random words (e.g. from a diceware list)\n", PDKEY_PASS_MIN);
+		return -1;
+	}
 	if (pin_fd >= 0)
 		return n; /* scripted: no confirmation line */
-	int m = read_pin("Repeat new PIN: ", again, sizeof(again));
+	int m = read_pin("Repeat new passphrase: ", again, sizeof(again));
 	int same = m == n && memcmp(buf, again, (size_t)n) == 0;
 	pdkey_wipe(again, sizeof(again));
 	if (!same) {
@@ -105,6 +111,13 @@ static int read_new_pin(char *buf, size_t cap)
 		return -1;
 	}
 	return n;
+}
+
+static void warn_stepping(uint8_t s)
+{
+	if (s != 0xFF && s < 4)
+		fprintf(stderr, "pdkey: WARNING: A%u stepping: OTP can be read with a glitch attack, "
+		        "the passphrase is the main protection.\n", s);
 }
 
 static int report(int rc, struct pdkey_dev *d)
@@ -255,6 +268,10 @@ int main(int argc, char **argv)
 			else
 				printf("unlocked:     no\n");
 			printf("tries left:   %u\n", st.tries_left);
+			if (st.chip_stepping == 0xFF)
+				printf("chip:         none (simulator)\n");
+			else
+				printf("chip:         RP2350 A%u\n", st.chip_stepping);
 			if (st.attempts_left == 0xFFFF)
 				printf("OTP counter:  none (development)\n");
 			else
@@ -263,9 +280,14 @@ int main(int argc, char **argv)
 			printf("slot 0 (Ed25519):  %s\n", st.slot_present[0] ? "key" : "empty");
 			printf("slot 1 (RSA-2048): %s\n", st.slot_present[1] ? "key" : "empty");
 		}
+		if (rc == 0)
+			warn_stepping(st.chip_stepping);
 		ret = report(rc, d);
 	} else if (strcmp(cmd, "init") == 0) {
 		char pin[PDKEY_PIN_MAX + 2];
+		struct pdkey_status_info st;
+		if (pdkey_get_status(d, &st) == 0)
+			warn_stepping(st.chip_stepping);
 		int n = read_new_pin(pin, sizeof(pin));
 		rc = n < 0 ? PDKEY_E_ARG : pdkey_init(d, pin, (size_t)n);
 		pdkey_wipe(pin, sizeof(pin));

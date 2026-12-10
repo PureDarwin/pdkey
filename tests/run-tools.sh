@@ -23,7 +23,7 @@ trap cleanup EXIT
 export HOME=$T
 export PDKEY_SIM=1
 export PDKEY_SIM_FLASH=$T/flash
-PIN="tools test pin"
+PIN="tools test passphrase, long enough"
 printf '%s\n' "$PIN" >"$T/pin"
 printf '%s' "$PIN" >"$T/pin.raw"
 pass=0
@@ -34,6 +34,9 @@ bad() { echo "FAIL $*"; fail=$((fail + 1)); }
 pdkey() { "$PDKEY_BIN/pdkey" "$@"; }
 
 # --- CLI ---
+printf "short phrase\n" >"$T/shortpin"
+if pdkey --pin-fd 3 init 3<"$T/shortpin" 2>"$T/short.err"; then bad "cli refuses a short passphrase"; else
+	grep -q "6 random words" "$T/short.err" && ok "cli refuses a short passphrase" || bad "short passphrase message"; fi
 pdkey --pin-fd 3 init 3<"$T/pin" && ok "cli init" || bad "cli init"
 pdkey status | grep -q "initialised:  yes" && ok "cli status" || bad "cli status"
 # genkey on a locked device asks for the PIN (one line from the fd)

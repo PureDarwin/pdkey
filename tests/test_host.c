@@ -33,8 +33,8 @@ static int failures;
 		}                                                             \
 	} while (0)
 
-static const char PIN[] = "correct horse";
-static const char PIN2[] = "battery staple";
+static const char PIN[] = "correct horse battery staple";
+static const char PIN2[] = "battery staple horse correct";
 
 static void unhex(const char *h, uint8_t *o)
 {
@@ -156,7 +156,7 @@ int main(int argc, char **argv)
 	CHECK(!st.initialised && !st.provisioned && !st.unlocked);
 	CHECK(memcmp(st.serial, "SIMPDKEY", 8) == 0);
 	CHECK(pdkey_genkey(d, 0, &p0) == PDKEY_NOT_INITIALISED);
-	CHECK_RC(pdkey_init(d, "12345", 5), PDKEY_E_ARG);
+	CHECK_RC(pdkey_init(d, "12345", 5), PDKEY_PIN_TOO_SHORT);
 	CHECK_RC(pdkey_init(d, PIN, strlen(PIN)), 0);
 	CHECK(pdkey_init(d, PIN, strlen(PIN)) != 0); /* only once */
 

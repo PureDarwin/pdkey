@@ -16,7 +16,8 @@
 #define PDKEY_MAX_FRAME (PDKEY_HDR_LEN + PDKEY_MAX_PAYLOAD)
 #define PDKEY_PACKET 64
 
-#define PDKEY_PIN_MIN 6
+#define PDKEY_PIN_MIN 1   /* UNLOCK accepts any length */
+#define PDKEY_PASS_MIN 20 /* new passphrases (INIT, CHANGEPIN) */
 #define PDKEY_PIN_MAX 64
 #define PDKEY_ED25519_MSG_MAX 1000
 
@@ -46,6 +47,7 @@ enum pdkey_status {
 	PDKEY_INTERNAL = 8,
 	PDKEY_NOT_INITIALISED = 9,
 	PDKEY_CONFIRM_TIMEOUT = 10,
+	PDKEY_PIN_TOO_SHORT = 11,
 
 	PDKEY_E_ARG = -1,       /* bad argument from caller */
 	PDKEY_E_IO = -2,        /* transport error */
@@ -71,6 +73,7 @@ struct pdkey_status_info {
 	uint16_t fw_version;
 	uint16_t lock_in_s;        /* seconds until auto-lock, 0 when locked */
 	uint16_t attempts_left;    /* lifetime PIN attempts left (OTP), 0xFFFF = no counter */
+	uint8_t chip_stepping;     /* RP2350 stepping: 2 = A2, 4 = A4, 0xFF = none (sim) */
 };
 
 struct pdkey_pubkey {
