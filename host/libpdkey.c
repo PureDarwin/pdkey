@@ -72,15 +72,13 @@ int pdkh_frame_parse(const uint8_t *in, size_t n, uint8_t *code,
 	return 0;
 }
 
+#ifdef PDKEY_WITH_SIM
 static int use_sim(void)
 {
-#ifdef PDKEY_WITH_SIM
 	const char *sim = getenv("PDKEY_SIM");
 	return sim && strcmp(sim, "1") == 0;
-#else
-	return 0;
-#endif
 }
+#endif
 
 int pdkey_list_serials(char (*serials)[PDKEY_SERIAL_LEN + 1], size_t cap, size_t *n)
 {
