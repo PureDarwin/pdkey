@@ -60,7 +60,27 @@ module and CLI can be tested end to end without hardware.
 - **Flash record:** the last 64 KiB of flash. Two copies, each with a generation counter,
   written copy-then-switch and read back, so a power cut cannot lose both. Each copy is
   authenticated with BLAKE2b keyed by the DSK. A copy that does not authenticate is
-  ignored, and with none valid the device reports initialised = 0. Record version 3.
+  ignored, and with none valid the device reports initialised = 0. Record version 3,
+  unchanged since firmware 1.0.
+  - Since firmware 1.1, the previous copy is erased once the new copy is written and
+    verified, so no older record stays in flash. A power cut during that erase leaves a
+    half-erased copy that fails its MAC.
+- **What OTP anchors, and what it does not:** the OTP attempt counter anchors the retry
+  accounting only, not the freshness of the rest of the record. Someone who imaged the
+  flash earlier and writes that image back can bring back a key deleted since, or the
+  old passphrase from before a CHANGEPIN. They still need that passphrase, and every
+  try still burns OTP. So DELETE and CHANGEPIN do not guarantee destruction against
+  someone who imaged the flash before. If that matters, wipe (5 wrong passphrases) and
+  retire the stick.
+  - An OTP-anchored record generation for DELETE/CHANGEPIN was considered and not built.
+    It needs a new OTP range that 1.0 provisioning left unlocked. A record behind the
+    anchor would have to fail closed, which means a wipe. And the write ordering
+    (record first, then the anchor, catching up at boot) adds a new power-cut path to
+    sticks that hold the only copies of their keys.
+- **Counter faults (1.1):** if a burn or a counter read fails, the device locks and
+  refuses every PIN check and key operation until it has re-read the counter and folded
+  any burnt bit into tries_left. If the counter stays unreadable, the device stays
+  refused until a reboot.
 
 ## Slots
 
@@ -134,6 +154,8 @@ field `presence_mode`, set at build time by `PDKEY_PRESENCE=button|passphrase`.
       payload[length]
 
 - **Packets:**
+  - Since 1.1 the device gives the host 2 s to take each reply. After that it drops
+    the reply and locks, as for any transport failure.
   - A message spans as many 64-byte packets as needed. One request, one response.
   - No zero-length packet in either direction: the reader takes 64-byte packets until
     it has 8 + length bytes.
@@ -300,3 +322,8 @@ Short history. The sections above hold the current values.
 36. Presence modes, STATUS byte 21. See "Presence modes".
 37. Passphrase mode is an advanced opt-in; seal asks for explicit confirmation, the
     CLI prints a note. See "Presence modes", PROVISIONING.md.
+38. Firmware 1.1 (fw_version 0x0101): counter-fault lockout, the stale record copy is
+    erased, a reply the host does not read within 2 s is dropped and the device locks,
+    and the rx/tx buffers are wiped after each request. The record format and OTP use
+    are the same as 1.0, so 1.0 sticks keep everything on update, and the host tools
+    work with 1.0 and 1.1 (no host feature needs 1.1). See "Key storage".

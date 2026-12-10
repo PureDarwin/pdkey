@@ -168,7 +168,9 @@ From the next boot:
 - PICOBOOT stays on, for signed updates. It cannot run unsigned code or read the DSK.
   It can burn counter bits, which only uses up tries. It can read and erase the
   external flash: the contents are encrypted and MACed, so that gives an attacker
-  ciphertext at most, or lets someone who already holds the stick wipe it.
+  ciphertext at most, or lets someone who already holds the stick wipe it. One caveat:
+  writing back an older flash image can bring back a key you deleted or your old
+  passphrase. See "Known hardware and tool behaviour".
 
 ### 8. verify
 
@@ -196,6 +198,32 @@ bug.
 - Start at 1.
 - Raise the version only for security fixes; the rows hold at most 96 versions.
 - Raising it is permanent: older images can never boot again.
+
+## Updating to firmware 1.1
+
+Updating is optional. 1.0 sticks keep working, and the current host tools support
+both versions.
+
+What 1.1 adds:
+- **Counter faults:** if an OTP counter burn or read fails, the stick refuses
+  everything until it has re-read and accounted for the counter.
+- **No stale record:** the previous flash record copy is erased after each verified
+  write.
+- **Transport failures:** if the host stops reading a reply, the stick drops it after
+  2 s and locks.
+- **Buffers:** request and reply buffers are wiped after each command.
+
+The update keeps your keys, passphrase, tries and OTP counter. 1.1 reads the 1.0
+record (version 3) as it is and writes the same format. This is tested: a flash image
+made by the 1.0 code boots under 1.1, with power cuts during its first writes, and
+signs with the old keys (tests/run-compat.sh).
+
+    provision.sh update <keydir> pdkey.elf <outdir>
+
+Use the build that matches the stick (`-pico2w` for the Pico 2 W, passphrase builds if
+the stick runs passphrase mode). Keep the rollback version at 1 for this update, so
+1.0 stays loadable if 1.1 misbehaves; raise it later, once 1.1 has proven itself. Do
+the A2 first, check `pdkey status` (firmware 1.1) and a signature, then the A4.
 
 ## Release keys
 
@@ -418,5 +446,14 @@ firmware is the same for every host and is built on Linux.
 - **ssh-agent:** it refuses PKCS#11 modules outside /usr/lib* unless started with
   `-P '/nix/store/*'`, or another allow-list matching the module path.
 - **zsh:** `read` has no `-p`; use `read -rs "PW?prompt: "`.
+- **Old flash images:** the OTP counter anchors only the retry count. Someone who imaged
+  the flash before a DELETE or CHANGEPIN and writes the image back gets the deleted key
+  or the old passphrase back. They still need the passphrase, and every try burns OTP.
+  If that matters, wipe and retire the stick instead of relying on DELETE or
+  CHANGEPIN.
+- **provision.sh checks:** a protection check passes only on picotool's explicit
+  "permission failure". A successful read fails it. Anything else (USB error, stick
+  unplugged, empty or unknown output) stops the script as inconclusive, with picotool's
+  output.
 
 The full OTP map and lock values are in PROTOCOL.md, "OTP map and locks".
