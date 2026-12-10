@@ -153,12 +153,30 @@
         makeFlags = o.makeFlags ++ [ "WITH_SIM=1" "CORE_PREFIX=${corePic}" ];
       });
 
+      # TESTS ONLY: the core of firmware 1.0, which the provisioned sticks run
+      # (commit 0a4e310), so the current host tools are tested against it and a
+      # 1.0 flash image can be booted by the current core (tests/run-compat.sh).
+      pdkey10 = pkgs.fetchFromGitHub {
+        owner = "PureDarwin";
+        repo = "pdkey";
+        rev = "0a4e3109ce188f897ab13a7533a8cce46721a683";
+        hash = "sha256-MLFyjXH0i15l4ymyHowgES2S/A4sWgFVySvEH1CmK54=";
+      };
+      corePic10 = corePic.overrideAttrs (_: {
+        pname = "pdkey-core-1.0";
+        src = "${pdkey10}/core";
+      });
+      hostSim10 = host.overrideAttrs (o: {
+        pname = "pdkey-host-sim-fw1.0-test-only";
+        makeFlags = o.makeFlags ++ [ "WITH_SIM=1" "CORE_PREFIX=${corePic10}" ];
+      });
+
       hostTests = pkgs.stdenv.mkDerivation {
         pname = "pdkey-host-tests";
         version = "0.1";
         src = lib.fileset.toSource {
           root = ./.;
-          fileset = lib.fileset.unions [ ./host/libpdkey.h ./host/pkcs11_min.h ./tests ];
+          fileset = lib.fileset.unions [ ./host/libpdkey.h ./host/pkcs11_min.h ./tests ./tools ];
         };
         # systemd-sbsign and sbsigntool exist on Linux only; macOS skips the
         # Secure Boot signing test (that is a Linux task).
@@ -170,10 +188,15 @@
             ${hostSim}/lib/libpdkey.a -L${corePic}/lib -lpdkey_sim -lpdkey_core -lpdkey_crypto \
             $(pkg-config --libs libusb-1.0 libcrypto)
           cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_pkcs11 tests/test_pkcs11.c -ldl
+          cc -std=gnu11 -O1 -g -Wall -Wextra -I${corePic}/include -o test_compat tests/test_compat.c \
+            -L${corePic}/lib -lpdkey_sim -lpdkey_core -lpdkey_crypto
         '';
         doCheck = true;
         checkPhase = ''
           ./test_host
+          bash tests/test-provision.sh
+          bash tests/run-compat.sh ${hostSim10}/bin ${hostSim10}/lib/pdkey-pkcs11.so \
+            ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so ./test_pkcs11 ./test_compat
           (
             export PDKEY_SIM=1 PDKEY_SIM_FLASH=$TMPDIR/p11.flash PDKEY_SIM_CLOCK=$TMPDIR/p11.clock
             P="pkcs11 test passphrase, long"
