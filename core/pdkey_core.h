@@ -82,7 +82,9 @@ typedef struct pdkey_platform {
 	/*
 	 * OTP device storage key. Return 1 and fill dsk if the OTP holds one,
 	 * 0 if not provisioned (the core then uses a DSK kept in flash and
-	 * reports provisioned = 0). May be NULL (= not provisioned).
+	 * reports provisioned = 0), negative on a read error (the core then
+	 * refuses all commands with INTERNAL rather than fall back).
+	 * May be NULL (= not provisioned).
 	 */
 	int (*otp_dsk)(void *ctx, uint8_t dsk[32]);
 
@@ -98,7 +100,8 @@ typedef struct pdkey_platform {
 
 /*
  * Load state from storage. Call once at boot (and in tests to simulate a
- * reboot). The platform struct must outlive the core. Returns 0 on success.
+ * reboot). The platform struct must outlive the core. Returns 0 on success;
+ * on failure every command is answered with INTERNAL.
  */
 int pdkey_core_init(const pdkey_platform *plat);
 

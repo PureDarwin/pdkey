@@ -77,6 +77,7 @@ static uint32_t cur_copy;        /* 0 or 1: copy holding R, 2 = none yet */
 static uint8_t dsk[32];
 static int provisioned;
 static int unlocked;
+static int broken; /* storage or OTP unreadable: refuse everything */
 static uint8_t mk[32];
 
 static uint8_t recbuf[REC_SIZE];
@@ -313,12 +314,18 @@ int pdkey_core_init(const pdkey_platform *plat)
 	static struct rec a, b;
 	int va, vb;
 
+	int o;
+
 	P = plat;
 	lock_now();
 	memset(&R, 0, sizeof(R));
 	cur_copy = 1; /* so the first save goes to copy 0 */
+	broken = 1;
 
-	provisioned = (P->otp_dsk && P->otp_dsk(P->ctx, dsk) == 1);
+	o = P->otp_dsk ? P->otp_dsk(P->ctx, dsk) : 0;
+	if (o < 0)
+		return -1; /* never fall back to a flash DSK on an OTP read error */
+	provisioned = (o == 1);
 	if (!provisioned)
 		crypto_wipe(dsk, sizeof(dsk));
 
@@ -361,6 +368,7 @@ int pdkey_core_init(const pdkey_platform *plat)
 		if (rec_save() != 0)
 			return -1;
 	}
+	broken = 0;
 	return 0;
 }
 
@@ -696,7 +704,8 @@ static int cmd_changepin(const uint8_t *p, size_t plen, size_t *olen)
 		return st;
 	}
 	{
-		struct rec save = R;
+		static struct rec save;
+		save = R;
 		if (pin_seal(npin, nlen_pin, tmp) != 0 || rec_save() != 0) {
 			R = save;
 			crypto_wipe(&save, sizeof(save));
@@ -938,7 +947,7 @@ size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t c
 	uint8_t cmd;
 	int st;
 
-	if (!P)
+	if (!P || broken)
 		return pdkey_frame_build(resp, cap, PDKEY_INTERNAL, NULL, 0);
 
 	st = pdkey_frame_parse(req, len, &cmd, &p, &plen);
