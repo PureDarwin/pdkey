@@ -1,0 +1,130 @@
+# pdkey: PureDarwin release signing key on an RP2350 USB stick
+
+Status: design v1, 2026-12-10. Licence of all code in this repo: MPL-2.0 OR BSD-2-Clause.
+
+## Goal
+
+A USB stick (RP2350, A4 stepping, "RP2350 USB" board with USB-A plug, BOOT and RST buttons,
+4-pin SWD header) that holds PureDarwin's release signing keys, never exports a private key,
+and signs digests after a PIN unlock. Host tools (ssh-keygen -Y sign, git tag -s with
+gpg.format=ssh, sbsign / OpenSSL pkcs11 provider) use it through a PKCS#11 module.
+
+## Layout
+
+    firmware/        RP2350 firmware, pico-sdk 2.x, CMake
+    core/            transport-independent device logic (C99), used by firmware AND host tests
+    host/            libpdkey (USB transport via libusb-1.0), pdkey CLI, pdkey-pkcs11.so
+    tests/           host tests: core + host linked against a simulated transport
+    flake.nix        builds firmware (UF2), host tools, runs tests
+    PROTOCOL.md      this file
+
+`core/` is the single source of the command handling. The firmware wraps it with USB;
+the host test build wraps it with an in-process fake transport so the PKCS#11 module and
+CLI can be tested end to end without hardware.
+
+## Crypto
+
+- Ed25519: Monocypher 4.x (BSD-2-Clause or CC0). Signs a message (PureEdDSA), not a hash.
+- RSA-2048: Mbed TLS 3.x (Apache-2.0), PKCS#1 v1.5 signature over a caller-supplied
+  SHA-256 DigestInfo-wrapped digest, with blinding. Public exponent 65537.
+- Randomness: RP2350 TRNG (pico_rand), on the host test build the OS RNG.
+- PIN key derivation: Argon2i from Monocypher (nb_blocks 1024, nb_passes 3) over the PIN
+  with a 16-byte per-device salt.
+
+## Key storage
+
+- A 32-byte device storage key (DSK) lives in an OTP page, locked so only the secure world
+  reads it. Before the OTP is provisioned (development), the DSK is in flash and the device
+  reports `provisioned = 0` in STATUS.
+- Each key slot in flash: XChaCha20-Poly1305 (Monocypher) encrypted with
+  KEK = BLAKE2b(DSK || Argon2i(PIN)), so the flash dump alone is useless and the PIN is
+  needed too. Wrong PIN -> AEAD fails -> counts as a bad PIN.
+- Flash region: the last 64 KiB of flash, two copies with a generation counter, written
+  copy-then-switch so power loss cannot lose both.
+
+## Slots
+
+| slot | algorithm  | use                                     |
+|------|------------|-----------------------------------------|
+| 0    | Ed25519    | release: git tags, SHA256SUMS (SSHSIG)  |
+| 1    | RSA-2048   | UEFI Secure Boot db (sbsign)            |
+
+Keys are generated on the device (GENKEY) or imported once (IMPORT) from an offline machine;
+the offline copy is the backup. There is no export command.
+
+## PIN
+
+- 6 to 64 bytes. Retry counter in flash, max 5. On the 5th consecutive wrong PIN every slot
+  and the salt are erased (the device is "wiped" and must be re-initialised).
+- PIN comparison happens through the AEAD check, no separate stored PIN hash.
+- The unlock lasts until USB reset/unplug or LOCK.
+- The counter is decremented and written to flash BEFORE the check, and restored after a
+  correct PIN, so cutting power mid-check cannot give free guesses.
+
+## USB transport
+
+- Vendor-specific interface class 0xFF, one bulk OUT and one bulk IN endpoint, 64-byte
+  packets. VID:PID 0x2E8A:0x10FD placeholder (Raspberry Pi VID, test PID; to be replaced
+  with an allocated PID before release). iProduct "PureDarwin pdkey", iSerial from the
+  RP2350 unique id.
+- Message framing (both directions), little-endian:
+
+      u8  magic   = 0x50 ('P')
+      u8  version = 1
+      u8  cmd     (request) / status (response)
+      u8  flags   = 0
+      u16 length  of payload, max 1024
+      u16 crc16-ccitt over header bytes 0..5 and payload
+      payload[length]
+
+  A message spans as many 64-byte packets as needed. One request, one response.
+- Status codes: 0 OK, 1 BAD_REQUEST, 2 LOCKED (PIN needed), 3 BAD_PIN (payload: u8 tries
+  left), 4 WIPED, 5 NO_KEY, 6 SLOT_FULL, 7 BAD_LENGTH, 8 INTERNAL, 9 NOT_INITIALISED,
+  10 CONFIRM_TIMEOUT.
+
+## Commands
+
+| cmd  | name     | request payload                          | response payload |
+|------|----------|------------------------------------------|------------------|
+| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version |
+| 0x02 | INIT     | u8 pin_len, pin                          | none. Only when not initialised: makes salt, sets the PIN |
+| 0x03 | UNLOCK   | u8 pin_len, pin                          | none |
+| 0x04 | LOCK     | none                                     | none |
+| 0x05 | CHANGEPIN| u8 old_len, old, u8 new_len, new         | none |
+| 0x10 | GENKEY   | u8 slot                                  | public key (see below) |
+| 0x11 | IMPORT   | u8 slot, private key                     | public key |
+| 0x12 | PUBKEY   | u8 slot                                  | public key |
+| 0x13 | SIGN     | u8 slot, data                            | signature |
+| 0x14 | DELETE   | u8 slot                                  | none |
+
+- Public key: slot 0 = 32 raw bytes. Slot 1 = u16 modulus length (256) + modulus big-endian
+  + u32 exponent.
+- IMPORT private key: slot 0 = 32-byte seed. Slot 1 = PKCS#1 RSAPrivateKey DER.
+- SIGN data: slot 0 = the message to sign (<= 1000 bytes; SSHSIG signs a fixed-size blob
+  so this fits). Slot 1 = DER DigestInfo for SHA-256 (51 bytes). Response: 64 bytes or 256.
+- GENKEY, IMPORT, SIGN, DELETE and CHANGEPIN need a press of the BOOT button within 10 s
+  (user presence) on the device; the on-board LED blinks while waiting. Host test build:
+  presence is a callback the test controls. Timeout -> CONFIRM_TIMEOUT.
+
+## Host side
+
+- libpdkey: open by VID:PID (libusb), send/receive frames, typed wrappers per command.
+- `pdkey` CLI: status, init, unlock (reads PIN from the tty with echo off, or a pinentry
+  fd; never from argv or env), genkey, import, pubkey (prints OpenSSH public key line for
+  slot 0, PEM for slot 1), delete, changepin.
+- `pdkey-pkcs11.so`: a minimal PKCS#11 2.40 module. One slot, one token. Objects: for each
+  present key slot a private key object (CKO_PRIVATE_KEY, sign only, not extractable) and a
+  public key object. Mechanisms: CKM_EDDSA (slot 0) and CKM_RSA_PKCS (slot 1, input is the
+  DigestInfo). C_Login maps to UNLOCK. Enough of the API for OpenSSH's ssh-pkcs11 and for
+  OpenSSL 3 with pkcs11-provider to find the key and sign: C_Initialize, C_GetInfo,
+  C_GetSlotList, C_GetSlotInfo, C_GetTokenInfo, C_GetMechanismList, C_GetMechanismInfo,
+  C_OpenSession, C_CloseSession, C_GetSessionInfo, C_Login, C_Logout, C_FindObjectsInit,
+  C_FindObjects, C_FindObjectsFinal, C_GetAttributeValue, C_SignInit, C_Sign. Everything
+  else returns CKR_FUNCTION_NOT_SUPPORTED. Use a permissively licensed PKCS#11 header
+  (the OASIS headers are under a permissive licence; or write the needed subset).
+
+## Not in v1
+
+- RP2350 secure boot signing of this firmware, OTP lockdown, SWD disable: a separate
+  provisioning script, run by hand by the owner, documented in PROVISIONING.md, never run
+  by the build.
