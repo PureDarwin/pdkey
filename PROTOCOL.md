@@ -86,7 +86,7 @@ the offline copy is the backup. There is no export command.
 
 | cmd  | name     | request payload                          | response payload |
 |------|----------|------------------------------------------|------------------|
-| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version, u16 lock_in_s, u16 pin_attempts_left_life (decision 20, 21) |
+| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version, u16 lock_in_s, u16 pin_attempts_left_life (decisions 26, 27) |
 | 0x02 | INIT     | u8 pin_len, pin                          | none. Only when not initialised: makes salt, sets the PIN |
 | 0x03 | UNLOCK   | u8 pin_len, pin                          | none |
 | 0x04 | LOCK     | none                                     | none |
@@ -244,7 +244,7 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
           --cert db.pem --output shim.efi.signed shim.efi
     with engine.cnf loading libp11's pkcs11 engine and MODULE_PATH =
     pdkey-pkcs11.so.
-20. PIN retry rollback protection (OTP attempt counter). Once the DSK is in
+26. PIN retry rollback protection (OTP attempt counter). Once the DSK is in
     OTP, the firmware keeps a thermometer counter in raw (non-ECC) OTP rows
     0xC40..0xE3F (pages 49..56, 512 rows x 24 bits = 12288 bits). Every PIN
     attempt (UNLOCK, CHANGEPIN), right or wrong, burns one bit BEFORE the
@@ -263,7 +263,7 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     49..56 writable by the secure world. Development boards (DSK not in
     OTP, provisioned = 0) and the sim without a counter keep the flash-only
     counter; the sim has an optional RAM counter for tests.
-21. Auto-lock: an unlocked device locks after 5 minutes without a
+27. Auto-lock: an unlocked device locks after 5 minutes without a
     successful GENKEY/IMPORT/SIGN/DELETE (STATUS, PUBKEY and failures do not
     count), and in any case 30 minutes after the UNLOCK. Constants:
     PDKEY_IDLE_LOCK_MS / PDKEY_ABS_LOCK_MS in core/pdkey_core.h. The
@@ -273,3 +273,14 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     pin_attempts_left_life (lifetime OTP attempts left, 0xFFFF = no
     counter). Hosts must accept STATUS payloads of 20 bytes or more. The
     record format went to version 2 (pre-release, no migration).
+28. Provisioning (PROVISIONING.md, tools/provision.sh): firmware is sealed
+    outside the build with `picotool seal --sign` and a secp256k1 boot key
+    kept offline, always with a rollback version (rows 0xE40/E43/E46/E49,
+    page 57, max 96). Page locks: 48 = S read-only, NS and bootloader none
+    (0x3d3d3d); 49..57 = S read-write, NS none, bootloader read-only
+    (0x1c1c1c); 2 = read-only for all (0x151515). Secure boot keeps PICOBOOT
+    for signed updates and disables the BOOTSEL MSD, UART and OTP boot, and
+    debug. The firmware reads the DSK and the counter through the OTP data
+    windows (OTP_DATA_BASE / OTP_DATA_RAW_BASE), which apply only the
+    hardware LOCK_S, so the bootloader-only LOCK_BL lock cannot block it;
+    counter bits are written with the bootrom OTP API.
