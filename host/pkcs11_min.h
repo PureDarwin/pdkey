@@ -1,0 +1,320 @@
+/* SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause */
+/*
+ * The subset of the PKCS#11 2.40 interface pdkey-pkcs11.so needs, written from the
+ * OASIS PKCS#11 2.40 specification text (type layouts, constant values, function
+ * list order). Unix ABI: no structure packing, CK_ULONG = unsigned long.
+ */
+#ifndef PKCS11_MIN_H
+#define PKCS11_MIN_H
+
+typedef unsigned char CK_BYTE;
+typedef CK_BYTE CK_CHAR;
+typedef CK_BYTE CK_UTF8CHAR;
+typedef CK_BYTE CK_BBOOL;
+typedef unsigned long CK_ULONG;
+typedef long CK_LONG;
+typedef CK_ULONG CK_FLAGS;
+typedef CK_BYTE *CK_BYTE_PTR;
+typedef CK_UTF8CHAR *CK_UTF8CHAR_PTR;
+typedef CK_ULONG *CK_ULONG_PTR;
+typedef void *CK_VOID_PTR;
+typedef void **CK_VOID_PTR_PTR;
+
+typedef CK_ULONG CK_RV;
+typedef CK_ULONG CK_SLOT_ID;
+typedef CK_SLOT_ID *CK_SLOT_ID_PTR;
+typedef CK_ULONG CK_SESSION_HANDLE;
+typedef CK_SESSION_HANDLE *CK_SESSION_HANDLE_PTR;
+typedef CK_ULONG CK_OBJECT_HANDLE;
+typedef CK_OBJECT_HANDLE *CK_OBJECT_HANDLE_PTR;
+typedef CK_ULONG CK_OBJECT_CLASS;
+typedef CK_ULONG CK_KEY_TYPE;
+typedef CK_ULONG CK_ATTRIBUTE_TYPE;
+typedef CK_ULONG CK_MECHANISM_TYPE;
+typedef CK_MECHANISM_TYPE *CK_MECHANISM_TYPE_PTR;
+typedef CK_ULONG CK_USER_TYPE;
+typedef CK_ULONG CK_STATE;
+typedef CK_ULONG CK_NOTIFICATION;
+
+#define CK_TRUE 1
+#define CK_FALSE 0
+#define CK_UNAVAILABLE_INFORMATION (~0UL)
+#define CK_EFFECTIVELY_INFINITE 0UL
+
+typedef struct CK_VERSION {
+	CK_BYTE major;
+	CK_BYTE minor;
+} CK_VERSION;
+
+typedef struct CK_INFO {
+	CK_VERSION cryptokiVersion;
+	CK_UTF8CHAR manufacturerID[32];
+	CK_FLAGS flags;
+	CK_UTF8CHAR libraryDescription[32];
+	CK_VERSION libraryVersion;
+} CK_INFO;
+typedef CK_INFO *CK_INFO_PTR;
+
+typedef struct CK_SLOT_INFO {
+	CK_UTF8CHAR slotDescription[64];
+	CK_UTF8CHAR manufacturerID[32];
+	CK_FLAGS flags;
+	CK_VERSION hardwareVersion;
+	CK_VERSION firmwareVersion;
+} CK_SLOT_INFO;
+typedef CK_SLOT_INFO *CK_SLOT_INFO_PTR;
+
+typedef struct CK_TOKEN_INFO {
+	CK_UTF8CHAR label[32];
+	CK_UTF8CHAR manufacturerID[32];
+	CK_UTF8CHAR model[16];
+	CK_CHAR serialNumber[16];
+	CK_FLAGS flags;
+	CK_ULONG ulMaxSessionCount;
+	CK_ULONG ulSessionCount;
+	CK_ULONG ulMaxRwSessionCount;
+	CK_ULONG ulRwSessionCount;
+	CK_ULONG ulMaxPinLen;
+	CK_ULONG ulMinPinLen;
+	CK_ULONG ulTotalPublicMemory;
+	CK_ULONG ulFreePublicMemory;
+	CK_ULONG ulTotalPrivateMemory;
+	CK_ULONG ulFreePrivateMemory;
+	CK_VERSION hardwareVersion;
+	CK_VERSION firmwareVersion;
+	CK_CHAR utcTime[16];
+} CK_TOKEN_INFO;
+typedef CK_TOKEN_INFO *CK_TOKEN_INFO_PTR;
+
+typedef struct CK_SESSION_INFO {
+	CK_SLOT_ID slotID;
+	CK_STATE state;
+	CK_FLAGS flags;
+	CK_ULONG ulDeviceError;
+} CK_SESSION_INFO;
+typedef CK_SESSION_INFO *CK_SESSION_INFO_PTR;
+
+typedef struct CK_ATTRIBUTE {
+	CK_ATTRIBUTE_TYPE type;
+	CK_VOID_PTR pValue;
+	CK_ULONG ulValueLen;
+} CK_ATTRIBUTE;
+typedef CK_ATTRIBUTE *CK_ATTRIBUTE_PTR;
+
+typedef struct CK_MECHANISM {
+	CK_MECHANISM_TYPE mechanism;
+	CK_VOID_PTR pParameter;
+	CK_ULONG ulParameterLen;
+} CK_MECHANISM;
+typedef CK_MECHANISM *CK_MECHANISM_PTR;
+
+typedef struct CK_MECHANISM_INFO {
+	CK_ULONG ulMinKeySize;
+	CK_ULONG ulMaxKeySize;
+	CK_FLAGS flags;
+} CK_MECHANISM_INFO;
+typedef CK_MECHANISM_INFO *CK_MECHANISM_INFO_PTR;
+
+typedef CK_RV (*CK_CREATEMUTEX)(CK_VOID_PTR_PTR);
+typedef CK_RV (*CK_DESTROYMUTEX)(CK_VOID_PTR);
+typedef CK_RV (*CK_LOCKMUTEX)(CK_VOID_PTR);
+typedef CK_RV (*CK_UNLOCKMUTEX)(CK_VOID_PTR);
+typedef CK_RV (*CK_NOTIFY)(CK_SESSION_HANDLE, CK_NOTIFICATION, CK_VOID_PTR);
+
+typedef struct CK_C_INITIALIZE_ARGS {
+	CK_CREATEMUTEX CreateMutex;
+	CK_DESTROYMUTEX DestroyMutex;
+	CK_LOCKMUTEX LockMutex;
+	CK_UNLOCKMUTEX UnlockMutex;
+	CK_FLAGS flags;
+	CK_VOID_PTR pReserved;
+} CK_C_INITIALIZE_ARGS;
+
+/* Return values */
+#define CKR_OK 0x00UL
+#define CKR_HOST_MEMORY 0x02UL
+#define CKR_SLOT_ID_INVALID 0x03UL
+#define CKR_GENERAL_ERROR 0x05UL
+#define CKR_FUNCTION_FAILED 0x06UL
+#define CKR_ARGUMENTS_BAD 0x07UL
+#define CKR_ATTRIBUTE_SENSITIVE 0x11UL
+#define CKR_ATTRIBUTE_TYPE_INVALID 0x12UL
+#define CKR_DATA_LEN_RANGE 0x21UL
+#define CKR_DEVICE_ERROR 0x30UL
+#define CKR_DEVICE_REMOVED 0x32UL
+#define CKR_FUNCTION_CANCELED 0x50UL
+#define CKR_FUNCTION_NOT_SUPPORTED 0x54UL
+#define CKR_KEY_HANDLE_INVALID 0x60UL
+#define CKR_KEY_TYPE_INCONSISTENT 0x63UL
+#define CKR_MECHANISM_INVALID 0x70UL
+#define CKR_MECHANISM_PARAM_INVALID 0x71UL
+#define CKR_OBJECT_HANDLE_INVALID 0x82UL
+#define CKR_OPERATION_ACTIVE 0x90UL
+#define CKR_OPERATION_NOT_INITIALIZED 0x91UL
+#define CKR_PIN_INCORRECT 0xA0UL
+#define CKR_PIN_LEN_RANGE 0xA2UL
+#define CKR_PIN_LOCKED 0xA4UL
+#define CKR_SESSION_COUNT 0xB1UL
+#define CKR_SESSION_HANDLE_INVALID 0xB3UL
+#define CKR_SESSION_PARALLEL_NOT_SUPPORTED 0xB4UL
+#define CKR_TOKEN_NOT_PRESENT 0xE0UL
+#define CKR_TOKEN_NOT_RECOGNIZED 0xE1UL
+#define CKR_USER_ALREADY_LOGGED_IN 0x100UL
+#define CKR_USER_NOT_LOGGED_IN 0x101UL
+#define CKR_USER_TYPE_INVALID 0x103UL
+#define CKR_BUFFER_TOO_SMALL 0x150UL
+#define CKR_CRYPTOKI_NOT_INITIALIZED 0x190UL
+#define CKR_CRYPTOKI_ALREADY_INITIALIZED 0x191UL
+
+/* Flags */
+#define CKF_TOKEN_PRESENT 0x01UL
+#define CKF_REMOVABLE_DEVICE 0x02UL
+#define CKF_HW_SLOT 0x04UL
+#define CKF_WRITE_PROTECTED 0x02UL
+#define CKF_LOGIN_REQUIRED 0x04UL
+#define CKF_USER_PIN_INITIALIZED 0x08UL
+#define CKF_TOKEN_INITIALIZED 0x400UL
+#define CKF_USER_PIN_COUNT_LOW 0x10000UL
+#define CKF_USER_PIN_FINAL_TRY 0x20000UL
+#define CKF_USER_PIN_LOCKED 0x40000UL
+#define CKF_RW_SESSION 0x02UL
+#define CKF_SERIAL_SESSION 0x04UL
+#define CKF_HW 0x01UL
+#define CKF_SIGN 0x800UL
+#define CKF_OS_LOCKING_OK 0x02UL
+
+/* Session states, user types */
+#define CKS_RO_PUBLIC_SESSION 0UL
+#define CKS_RO_USER_FUNCTIONS 1UL
+#define CKS_RW_PUBLIC_SESSION 2UL
+#define CKS_RW_USER_FUNCTIONS 3UL
+#define CKU_SO 0UL
+#define CKU_USER 1UL
+#define CKU_CONTEXT_SPECIFIC 2UL
+
+/* Objects, keys, mechanisms */
+#define CKO_PUBLIC_KEY 2UL
+#define CKO_PRIVATE_KEY 3UL
+#define CKK_RSA 0x00UL
+#define CKK_EC_EDWARDS 0x40UL
+#define CKM_RSA_PKCS_KEY_PAIR_GEN 0x0000UL
+#define CKM_RSA_PKCS 0x0001UL
+#define CKM_EC_EDWARDS_KEY_PAIR_GEN 0x1055UL
+#define CKM_EDDSA 0x1057UL
+
+/* Attributes */
+#define CKA_CLASS 0x000UL
+#define CKA_TOKEN 0x001UL
+#define CKA_PRIVATE 0x002UL
+#define CKA_LABEL 0x003UL
+#define CKA_KEY_TYPE 0x100UL
+#define CKA_SUBJECT 0x101UL
+#define CKA_ID 0x102UL
+#define CKA_SENSITIVE 0x103UL
+#define CKA_ENCRYPT 0x104UL
+#define CKA_DECRYPT 0x105UL
+#define CKA_WRAP 0x106UL
+#define CKA_UNWRAP 0x107UL
+#define CKA_SIGN 0x108UL
+#define CKA_SIGN_RECOVER 0x109UL
+#define CKA_VERIFY 0x10AUL
+#define CKA_VERIFY_RECOVER 0x10BUL
+#define CKA_DERIVE 0x10CUL
+#define CKA_MODULUS 0x120UL
+#define CKA_MODULUS_BITS 0x121UL
+#define CKA_PUBLIC_EXPONENT 0x122UL
+#define CKA_PUBLIC_KEY_INFO 0x129UL
+#define CKA_EXTRACTABLE 0x162UL
+#define CKA_LOCAL 0x163UL
+#define CKA_NEVER_EXTRACTABLE 0x164UL
+#define CKA_ALWAYS_SENSITIVE 0x165UL
+#define CKA_KEY_GEN_MECHANISM 0x166UL
+#define CKA_MODIFIABLE 0x170UL
+#define CKA_COPYABLE 0x171UL
+#define CKA_DESTROYABLE 0x172UL
+#define CKA_EC_PARAMS 0x180UL
+#define CKA_EC_POINT 0x181UL
+#define CKA_ALWAYS_AUTHENTICATE 0x202UL
+#define CKA_ALLOWED_MECHANISMS 0x40000600UL
+
+/* Function list, in the order fixed by the 2.40 specification. */
+typedef CK_RV (*CK_NOTSUP_FN)(void);
+struct CK_FUNCTION_LIST;
+typedef struct CK_FUNCTION_LIST *CK_FUNCTION_LIST_PTR;
+typedef CK_FUNCTION_LIST_PTR *CK_FUNCTION_LIST_PTR_PTR;
+
+typedef struct CK_FUNCTION_LIST {
+	CK_VERSION version;
+	CK_RV (*C_Initialize)(CK_VOID_PTR);
+	CK_RV (*C_Finalize)(CK_VOID_PTR);
+	CK_RV (*C_GetInfo)(CK_INFO_PTR);
+	CK_RV (*C_GetFunctionList)(CK_FUNCTION_LIST_PTR_PTR);
+	CK_RV (*C_GetSlotList)(CK_BBOOL, CK_SLOT_ID_PTR, CK_ULONG_PTR);
+	CK_RV (*C_GetSlotInfo)(CK_SLOT_ID, CK_SLOT_INFO_PTR);
+	CK_RV (*C_GetTokenInfo)(CK_SLOT_ID, CK_TOKEN_INFO_PTR);
+	CK_RV (*C_GetMechanismList)(CK_SLOT_ID, CK_MECHANISM_TYPE_PTR, CK_ULONG_PTR);
+	CK_RV (*C_GetMechanismInfo)(CK_SLOT_ID, CK_MECHANISM_TYPE, CK_MECHANISM_INFO_PTR);
+	CK_NOTSUP_FN C_InitToken;
+	CK_NOTSUP_FN C_InitPIN;
+	CK_NOTSUP_FN C_SetPIN;
+	CK_RV (*C_OpenSession)(CK_SLOT_ID, CK_FLAGS, CK_VOID_PTR, CK_NOTIFY,
+	                       CK_SESSION_HANDLE_PTR);
+	CK_RV (*C_CloseSession)(CK_SESSION_HANDLE);
+	CK_RV (*C_CloseAllSessions)(CK_SLOT_ID);
+	CK_RV (*C_GetSessionInfo)(CK_SESSION_HANDLE, CK_SESSION_INFO_PTR);
+	CK_NOTSUP_FN C_GetOperationState;
+	CK_NOTSUP_FN C_SetOperationState;
+	CK_RV (*C_Login)(CK_SESSION_HANDLE, CK_USER_TYPE, CK_UTF8CHAR_PTR, CK_ULONG);
+	CK_RV (*C_Logout)(CK_SESSION_HANDLE);
+	CK_NOTSUP_FN C_CreateObject;
+	CK_NOTSUP_FN C_CopyObject;
+	CK_NOTSUP_FN C_DestroyObject;
+	CK_NOTSUP_FN C_GetObjectSize;
+	CK_RV (*C_GetAttributeValue)(CK_SESSION_HANDLE, CK_OBJECT_HANDLE, CK_ATTRIBUTE_PTR,
+	                             CK_ULONG);
+	CK_NOTSUP_FN C_SetAttributeValue;
+	CK_RV (*C_FindObjectsInit)(CK_SESSION_HANDLE, CK_ATTRIBUTE_PTR, CK_ULONG);
+	CK_RV (*C_FindObjects)(CK_SESSION_HANDLE, CK_OBJECT_HANDLE_PTR, CK_ULONG, CK_ULONG_PTR);
+	CK_RV (*C_FindObjectsFinal)(CK_SESSION_HANDLE);
+	CK_NOTSUP_FN C_EncryptInit;
+	CK_NOTSUP_FN C_Encrypt;
+	CK_NOTSUP_FN C_EncryptUpdate;
+	CK_NOTSUP_FN C_EncryptFinal;
+	CK_NOTSUP_FN C_DecryptInit;
+	CK_NOTSUP_FN C_Decrypt;
+	CK_NOTSUP_FN C_DecryptUpdate;
+	CK_NOTSUP_FN C_DecryptFinal;
+	CK_NOTSUP_FN C_DigestInit;
+	CK_NOTSUP_FN C_Digest;
+	CK_NOTSUP_FN C_DigestUpdate;
+	CK_NOTSUP_FN C_DigestKey;
+	CK_NOTSUP_FN C_DigestFinal;
+	CK_RV (*C_SignInit)(CK_SESSION_HANDLE, CK_MECHANISM_PTR, CK_OBJECT_HANDLE);
+	CK_RV (*C_Sign)(CK_SESSION_HANDLE, CK_BYTE_PTR, CK_ULONG, CK_BYTE_PTR, CK_ULONG_PTR);
+	CK_NOTSUP_FN C_SignUpdate;
+	CK_NOTSUP_FN C_SignFinal;
+	CK_NOTSUP_FN C_SignRecoverInit;
+	CK_NOTSUP_FN C_SignRecover;
+	CK_NOTSUP_FN C_VerifyInit;
+	CK_NOTSUP_FN C_Verify;
+	CK_NOTSUP_FN C_VerifyUpdate;
+	CK_NOTSUP_FN C_VerifyFinal;
+	CK_NOTSUP_FN C_VerifyRecoverInit;
+	CK_NOTSUP_FN C_VerifyRecover;
+	CK_NOTSUP_FN C_DigestEncryptUpdate;
+	CK_NOTSUP_FN C_DecryptDigestUpdate;
+	CK_NOTSUP_FN C_SignEncryptUpdate;
+	CK_NOTSUP_FN C_DecryptVerifyUpdate;
+	CK_NOTSUP_FN C_GenerateKey;
+	CK_NOTSUP_FN C_GenerateKeyPair;
+	CK_NOTSUP_FN C_WrapKey;
+	CK_NOTSUP_FN C_UnwrapKey;
+	CK_NOTSUP_FN C_DeriveKey;
+	CK_NOTSUP_FN C_SeedRandom;
+	CK_NOTSUP_FN C_GenerateRandom;
+	CK_NOTSUP_FN C_GetFunctionStatus;
+	CK_NOTSUP_FN C_CancelFunction;
+	CK_NOTSUP_FN C_WaitForSlotEvent;
+} CK_FUNCTION_LIST;
+
+#endif
