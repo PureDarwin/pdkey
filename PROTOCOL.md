@@ -86,7 +86,7 @@ the offline copy is the backup. There is no export command.
 
 | cmd  | name     | request payload                          | response payload |
 |------|----------|------------------------------------------|------------------|
-| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version |
+| 0x01 | STATUS   | none                                     | u8 initialised, u8 provisioned, u8 unlocked, u8 tries_left, u8 slot0_present, u8 slot1_present, u8[8] serial, u16 fw_version, u16 lock_in_s, u16 pin_attempts_left_life (decision 20, 21) |
 | 0x02 | INIT     | u8 pin_len, pin                          | none. Only when not initialised: makes salt, sets the PIN |
 | 0x03 | UNLOCK   | u8 pin_len, pin                          | none |
 | 0x04 | LOCK     | none                                     | none |
@@ -244,3 +244,32 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
           --cert db.pem --output shim.efi.signed shim.efi
     with engine.cnf loading libp11's pkcs11 engine and MODULE_PATH =
     pdkey-pkcs11.so.
+20. PIN retry rollback protection (OTP attempt counter). Once the DSK is in
+    OTP, the firmware keeps a thermometer counter in raw (non-ECC) OTP rows
+    0xC40..0xE3F (pages 49..56, 512 rows x 24 bits = 12288 bits). Every PIN
+    attempt (UNLOCK, CHANGEPIN), right or wrong, burns one bit BEFORE the
+    check. The flash record stores `otp_base`, the count at which its
+    tries_left was valid; effective tries = tries_left - (count - otp_base),
+    and a record with otp_base ahead of the OTP counts as 0 tries. So
+    replaying an old flash record gives no tries back, and a power cut
+    between the burn and the flash write still costs that try (on boot the
+    burnt bit is folded in). A failed or unverified burn means no PIN check
+    (INTERNAL). Budget: 12288 attempts over the device's life, e.g. 10 per
+    day for 3.3 years or 3 per day for 11 years. At exhaustion the device
+    fails closed: any attempt, and the next boot, wipes the slots, and INIT
+    answers WIPED forever (the stick is retired; keys come from the offline
+    backup). Bits set by an attacker only consume tries. This is the only OTP
+    write the firmware makes. The provisioning script must leave pages
+    49..56 writable by the secure world. Development boards (DSK not in
+    OTP, provisioned = 0) and the sim without a counter keep the flash-only
+    counter; the sim has an optional RAM counter for tests.
+21. Auto-lock: an unlocked device locks after 5 minutes without a
+    successful GENKEY/IMPORT/SIGN/DELETE (STATUS, PUBKEY and failures do not
+    count), and in any case 30 minutes after the UNLOCK. Constants:
+    PDKEY_IDLE_LOCK_MS / PDKEY_ABS_LOCK_MS in core/pdkey_core.h. The
+    firmware also checks the timers in its main loop, so the master key is
+    erased on time even with no traffic. STATUS grew from 16 to 20 bytes:
+    u16 lock_in_s (seconds until auto-lock, 0 when locked) and u16
+    pin_attempts_left_life (lifetime OTP attempts left, 0xFFFF = no
+    counter). Hosts must accept STATUS payloads of 20 bytes or more. The
+    record format went to version 2 (pre-release, no migration).
