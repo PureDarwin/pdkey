@@ -293,6 +293,49 @@ use a PIN file in RAM and remove it afterwards, as tag-release.sh does:
 
 zsh's `read` has no `-p`. Use `read -rs "PW?prompt: "` there.
 
+## Headless server (passphrase mode)
+
+On a server nobody can press BOOT. For that case there is a firmware build
+with no button: an UNLOCK allows exactly one GENKEY, IMPORT, SIGN or DELETE,
+then the stick locks itself. An unlock that is not used locks again after
+5 s. CHANGEPIN still needs the old passphrase. The OTP attempt counter and
+the wipe after 5 wrong passphrases are unchanged. `pdkey status` shows
+`presence: passphrase (one operation per unlock)`.
+
+- **Which firmware to seal:** `.#firmware-passphrase`, or
+  `.#firmware-passphrase-ws2812-gpio16` / `-gpio22` for the "RP2350 USB"
+  stick, the same way as above (`provision.sh seal <keydir> pdkey.elf
+  <outdir>`). The mode is fixed in the signed image. Changing it means
+  sealing and loading the other build.
+- **The trade-off:** the button protected the keys against a compromised
+  host: malware could ask for signatures but nobody would press BOOT. In
+  this mode nothing on the stick stops a host that knows the passphrase.
+  The host's integrity carries that protection now. The stick still limits
+  what a stolen stick or a host without the passphrase can do, and it
+  limits each unlock to one operation.
+- **PKCS#11:** the module keeps the passphrase given at C_Login in mlock'ed
+  memory, never on disk, and sends UNLOCK right before each C_Sign. It
+  wipes the passphrase at C_Logout, when the last session closes and at
+  C_Finalize. So while a process holds a logged-in session it can sign
+  again and again. The device mode limits the stick, not a compromised
+  host.
+- **Keep other users away from the stick:** Hydra builders and nixbld users
+  must not reach it. On NixOS:
+
+      services.udev.extraRules = ''
+        SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="10fd", MODE="0600", OWNER="<user>"
+      '';
+
+  Use the owner's user name for `<user>`.
+- **ssh-agent:** signing through the agent works, because the agent holds
+  the login. But the agent process can then sign whenever it likes for as
+  long as the module stays loaded. Prefer direct PKCS#11 where the tool
+  supports it, such as OpenSSL with pkcs11-provider and a PIN file in
+  /dev/shm, which logs in, signs and unloads. SSHSIG signing
+  (`ssh-keygen -Y sign`) goes through the agent: load the module with
+  `ssh-add -s <module>` just before signing and unload it right after with
+  `ssh-add -e <module>`.
+
 ## Release key setup
 
 Generate the keys on the offline machine and import them, rather than using

@@ -345,3 +345,21 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     serial=. The sim takes PDKEY_SIM_FLASH=a:b for two sticks (serials
     SIMPDKEY, SIMPDK01). Its single core is reloaded on a switch, and an
     unlock is carried over by replaying that stick's last UNLOCK frame.
+36. Presence mode, fixed at build time (PDKEY_PRESENCE=button|passphrase,
+    platform field presence_mode, STATUS byte 21, STATUS now 22 bytes).
+    Button (default): unchanged. Passphrase (headless hosts): no BOOT press
+    for GENKEY, IMPORT, SIGN, DELETE or CHANGEPIN. An UNLOCK allows exactly
+    one GENKEY, IMPORT, SIGN or DELETE, and the device locks right after it
+    whatever its outcome. An unused unlock lapses after
+    PDKEY_ONE_OP_UNLOCK_MS (5 s, core/pdkey_core.h). CHANGEPIN still needs
+    the old passphrase. The OTP counter and the 5-wrong wipe are unchanged.
+    The firmware flashes the LED green after each signature. Flake:
+    firmware-passphrase, firmware-passphrase-ws2812-gpio16/-gpio22.
+    Host: the PKCS#11 module keeps the C_Login PIN of a passphrase-mode
+    stick in mlock'ed, MADV_DONTDUMP memory (C_Login fails with
+    CKR_HOST_MEMORY if it cannot lock it). It unlocks before each C_Sign,
+    and forgets the PIN at C_Logout, when the last session closes, at
+    C_Finalize and after a wrong-PIN reply (no further tries are burnt).
+    The CLI asks for the passphrase and unlocks right before genkey,
+    import and delete. Trade-off: the button protected against a
+    compromised host; in this mode the host's integrity does.
