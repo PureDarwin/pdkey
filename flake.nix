@@ -112,7 +112,7 @@
           root = ./.;
           fileset = lib.fileset.unions [ ./host/libpdkey.h ./tests ];
         };
-        nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl ];
+        nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl pkgs.sbsigntool ];
         buildInputs = [ pkgs.openssl pkgs.libusb1 ];
         buildPhase = ''
           cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_host tests/test_host.c \
@@ -122,6 +122,8 @@
         doCheck = true;
         checkPhase = ''
           ./test_host
+          PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign \
+          PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi \
           bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
             ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
         '';

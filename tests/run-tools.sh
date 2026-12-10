@@ -4,6 +4,7 @@
 # Real-tool tests over the sim transport (PDKEY_SIM=1, test build only).
 #   run-tools.sh <bindir with pdkey> <pdkey-pkcs11.so> <pkcs11-provider ossl module> [libp11 engine]
 # Needs on PATH: ssh-keygen, ssh-agent, ssh-add, openssl. Optional: sbsign, sbverify.
+# Optional env: PDKEY_SBSIGN (systemd-sbsign binary), PDKEY_TEST_EFI (an unsigned PE).
 set -euo pipefail
 
 PDKEY_BIN=$1
@@ -133,6 +134,25 @@ if openssl req -new -x509 -key "$KEY" -subj "/CN=pdkey test db" -days 1 -sha256 
 else
 	bad "openssl req -x509 via provider"
 	cat "$T/req.err" >&2
+fi
+# --- systemd-sbsign (systemd >= 257) through pkcs11-provider, as the release script does ---
+if [ -n "${PDKEY_SBSIGN:-}" ] && [ -n "${PDKEY_TEST_EFI:-}" ] && [ -f "$T/db.pem" ]; then
+	if "$PDKEY_SBSIGN" sign --private-key-source=provider:pkcs11 --private-key="$KEY" \
+		--certificate="$T/db.pem" --output="$T/sd-signed.efi" "$PDKEY_TEST_EFI" >"$T/sdsb.out" 2>&1; then
+		ok "systemd-sbsign via pkcs11-provider"
+		if command -v sbverify >/dev/null; then
+			OPENSSL_CONF=/dev/null sbverify --cert "$T/db.pem" "$T/sd-signed.efi" >"$T/sbv.out" 2>&1 &&
+				ok "sbverify accepts the systemd-sbsign signature" || { bad "sbverify"; cat "$T/sbv.out" >&2; }
+			if OPENSSL_CONF=/dev/null sbverify --cert "$T/db.pem" "$PDKEY_TEST_EFI" >/dev/null 2>&1; then
+				bad "sbverify rejects the unsigned input"
+			else
+				ok "sbverify rejects the unsigned input"
+			fi
+		fi
+	else
+		bad "systemd-sbsign via pkcs11-provider"
+		cat "$T/sdsb.out" >&2
+	fi
 fi
 unset OPENSSL_CONF
 
