@@ -57,7 +57,7 @@
       };
 
       # led: "gpio" (board LED), "ws2812" (RGB LED on ledPin) or "none".
-      mkFirmware = { suffix ? "", led ? "gpio", ledPin ? "" }: pkgs.stdenv.mkDerivation {
+      mkFirmware = { suffix ? "", led ? "gpio", ledPin ? "", presence ? "button" }: pkgs.stdenv.mkDerivation {
         pname = "pdkey-firmware${suffix}";
         version = "0.1";
         src = lib.fileset.toSource {
@@ -74,7 +74,7 @@
             -DPICO_TOOLCHAIN_PATH=${pkgs.gcc-arm-embedded} \
             -DPICO_TINYUSB_PATH=${tinyusb} \
             -Dpicotool_DIR=${pkgs.picotool}/lib/cmake/picotool \
-            -DPDKEY_LED=${led} -DPDKEY_LED_PIN=${ledPin} \
+            -DPDKEY_LED=${led} -DPDKEY_LED_PIN=${ledPin} -DPDKEY_PRESENCE=${presence} \
             ${lib.concatStringsSep " " cryptoFlags}
           cmake --build build -j $NIX_BUILD_CORES
           runHook postBuild
@@ -90,6 +90,14 @@
       firmware = mkFirmware { };
       firmware-ws2812-gpio16 = mkFirmware { suffix = "-ws2812-gpio16"; led = "ws2812"; ledPin = "16"; };
       firmware-ws2812-gpio22 = mkFirmware { suffix = "-ws2812-gpio22"; led = "ws2812"; ledPin = "22"; };
+      # Headless hosts: no BOOT press, one key operation per unlock.
+      firmware-passphrase = mkFirmware { suffix = "-passphrase"; presence = "passphrase"; };
+      firmware-passphrase-ws2812-gpio16 = mkFirmware {
+        suffix = "-passphrase-ws2812-gpio16"; led = "ws2812"; ledPin = "16"; presence = "passphrase";
+      };
+      firmware-passphrase-ws2812-gpio22 = mkFirmware {
+        suffix = "-passphrase-ws2812-gpio22"; led = "ws2812"; ledPin = "22"; presence = "passphrase";
+      };
 
       # Host tools (USB transport only). This is what gets installed.
       host = pkgs.stdenv.mkDerivation {
@@ -138,6 +146,19 @@
             ${hostSim}/bin/pdkey --pin-fd 3 genkey 0 3<$TMPDIR/p11.pin >/dev/null
             ./test_pkcs11 ${hostSim}/lib/pdkey-pkcs11.so ${hostSim}/bin/pdkey $PDKEY_SIM_CLOCK "$P"
           )
+          (
+            export PDKEY_SIM=1 PDKEY_SIM_FLASH=$TMPDIR/pp.flash PDKEY_SIM_CLOCK=$TMPDIR/pp.clock
+            export PDKEY_SIM_PRESENCE_MODE=passphrase PDKEY_SIM_PRESENCE=0 # no button at all
+            P="passphrase mode test, long"
+            echo 0 > $PDKEY_SIM_CLOCK
+            printf '%s\n' "$P" > $TMPDIR/pp.pin
+            ${hostSim}/bin/pdkey --pin-fd 3 init 3<$TMPDIR/pp.pin
+            ${hostSim}/bin/pdkey status | grep -q "presence:     passphrase (one operation per unlock)"
+            ${hostSim}/bin/pdkey --pin-fd 3 genkey 0 3<$TMPDIR/pp.pin >/dev/null
+            ${hostSim}/bin/pdkey status | grep -q "unlocked:     no"
+            echo "PASS CLI genkey in passphrase mode, locked after it"
+            ./test_pkcs11 ${hostSim}/lib/pdkey-pkcs11.so ${hostSim}/bin/pdkey $PDKEY_SIM_CLOCK "$P" passphrase
+          )
           bash tests/run-multi.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
             ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
           PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign \
@@ -150,7 +171,8 @@
     in
     {
       packages.${system} = {
-        inherit core firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22;
+        inherit core firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22
+          firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22;
         pdkey-host = host;
         default = firmware;
       };
