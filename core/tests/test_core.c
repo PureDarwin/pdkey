@@ -48,6 +48,21 @@ static int pin_cmd(uint8_t c, const char *pin)
 	return cmd(c, p, l + 1);
 }
 
+static const char PASS1[] = "correct horse battery staple";
+static const char PASS2[] = "another quite long passphrase";
+static const char PASS3[] = "six random words make a passphrase";
+
+static int changepin(const char *o, const char *n)
+{
+	uint8_t p[2 + 2 * 64];
+	size_t ol = strlen(o), nl = strlen(n);
+	p[0] = (uint8_t)ol;
+	memcpy(p + 1, o, ol);
+	p[1 + ol] = (uint8_t)nl;
+	memcpy(p + 2 + ol, n, nl);
+	return cmd(PDKEY_CMD_CHANGEPIN, p, 2 + ol + nl);
+}
+
 static int slot_cmd(uint8_t c, uint8_t slot)
 {
 	return cmd(c, &slot, 1);
@@ -74,8 +89,8 @@ static int status(int idx)
 static void init_unlock(void)
 {
 	fresh();
-	pin_cmd(PDKEY_CMD_INIT, "123456");
-	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	pin_cmd(PDKEY_CMD_INIT, PASS1);
+	pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 }
 
 /* ---- tests ---- */
@@ -87,13 +102,13 @@ static void test_status_init(void)
 	CHECK(status(1) == 0);
 	CHECK(status(3) == 5);
 	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_NOT_INITIALISED);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "12345") == PDKEY_BAD_LENGTH);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_OK);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_BAD_REQUEST);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "nineteen bytes long") == PDKEY_PIN_TOO_SHORT);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_BAD_REQUEST);
 	CHECK(status(0) == 1);
 	CHECK(status(2) == 0);
 	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_LOCKED);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	CHECK(status(2) == 1);
 	CHECK(cmd(PDKEY_CMD_LOCK, NULL, 0) == PDKEY_OK);
 	CHECK(status(2) == 0);
@@ -112,7 +127,7 @@ static void test_pin_wipe(void)
 		CHECK(status(2) == 0);
 	}
 	/* a correct PIN restores the counter */
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	CHECK(status(3) == 5);
 	for (i = 0; i < 4; i++)
 		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_BAD_PIN);
@@ -122,12 +137,12 @@ static void test_pin_wipe(void)
 	CHECK(status(0) == 0);
 	CHECK(status(4) == 0);
 	CHECK(status(3) == 5);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_NOT_INITIALISED);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_NOT_INITIALISED);
 	reboot();
 	CHECK(status(0) == 0 && status(4) == 0);
 	/* re-initialisable */
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "654321") == PDKEY_OK);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "654321") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS2) == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS2) == PDKEY_OK);
 	CHECK(slot_cmd(PDKEY_CMD_PUBKEY, 0) == PDKEY_NO_KEY);
 }
 
@@ -142,7 +157,7 @@ static void test_power_cut(void)
 	/* cut during the restore write after a correct PIN: counter stays 4 */
 	sim.program_budget = 1;
 	if (setjmp(cut_jmp) == 0) {
-		pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+		pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 		CHECK(!"power cut did not happen");
 	}
 	reboot();
@@ -213,10 +228,11 @@ static void test_ed25519(void)
 
 	/* CHANGEPIN keeps the key usable */
 	{
-		uint8_t p[] = { 6, '1','2','3','4','5','6', 7, 'a','b','c','d','e','f','g' };
-		CHECK(cmd(PDKEY_CMD_CHANGEPIN, p, sizeof(p)) == PDKEY_OK);
-		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_BAD_PIN);
-		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "abcdefg") == PDKEY_OK);
+		CHECK(changepin("x", "short new pin") == PDKEY_PIN_TOO_SHORT);
+		CHECK(status(3) == 5); /* refused before any try was spent */
+		CHECK(changepin(PASS1, PASS3) == PDKEY_OK);
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_BAD_PIN);
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS3) == PDKEY_OK);
 		CHECK(cmd(PDKEY_CMD_SIGN, req, sizeof(req)) == PDKEY_OK);
 		CHECK(crypto_ed25519_check(resp_payload, pub, msg, sizeof(msg)) == 0);
 	}
@@ -305,7 +321,7 @@ static void test_rsa(void)
 	CHECK(slot_cmd(PDKEY_CMD_PUBKEY, 1) == PDKEY_OK);
 	CHECK(resp_len == 262 && memcmp(resp_payload, pub, 262) == 0);
 
-	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 	memcpy(di, DI, 19);
 	for (i = 0; i < 32; i++)
 		di[19 + i] = (uint8_t)i;
@@ -408,7 +424,7 @@ static void test_otp(void)
 	pdkey_sim_set_otp(&sim, d);
 	pdkey_core_init(&sim.plat);
 	CHECK(status(1) == 1);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_OK);
 	reboot();
 	CHECK(status(0) == 1);
 	/* other DSK: record does not authenticate */
@@ -429,8 +445,8 @@ static void init_unlock_ctr(uint32_t max)
 	pdkey_sim_setup(&sim);
 	pdkey_sim_enable_counter(&sim, max);
 	pdkey_core_init(&sim.plat);
-	pin_cmd(PDKEY_CMD_INIT, "123456");
-	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	pin_cmd(PDKEY_CMD_INIT, PASS1);
+	pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 }
 
 static void test_otp_replay(void)
@@ -465,9 +481,9 @@ static void test_otp_replay(void)
 	CHECK(status(0) == 0);
 	CHECK(status(4) == 0);
 	/* a correct PIN resets the window */
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_OK);
 	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "badpin") == PDKEY_BAD_PIN);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	CHECK(status(3) == 5);
 	reboot();
 	CHECK(status(3) == 5);
@@ -483,7 +499,7 @@ static void test_otp_power_cut(void)
 	c = sim.ctr_count;
 	sim.program_budget = 0;
 	if (setjmp(cut_jmp) == 0) {
-		pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+		pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 		CHECK(!"power cut did not happen");
 	}
 	CHECK(sim.ctr_count == c + 1);
@@ -492,7 +508,7 @@ static void test_otp_power_cut(void)
 	/* cut also during the restore write after a correct PIN: still 4 - 1 */
 	sim.program_budget = 1;
 	if (setjmp(cut_jmp) == 0) {
-		pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+		pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 		CHECK(!"power cut did not happen");
 	}
 	reboot();
@@ -501,10 +517,10 @@ static void test_otp_power_cut(void)
 	/* a failed burn: no PIN check at all, not even a correct one */
 	c = sim.ctr_count;
 	sim.ctr_fail_burn = 1;
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_INTERNAL);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_INTERNAL);
 	CHECK(status(2) == 0);
 	CHECK(sim.ctr_count == c);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	CHECK(status(3) == 5);
 }
 
@@ -515,16 +531,16 @@ static void test_otp_exhaustion(void)
 	init_unlock_ctr(6); /* INIT, then 1 bit used by UNLOCK */
 	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
 	for (i = 0; i < 5; i++)
-		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+		CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	CHECK(sim.ctr_count == 6);
 	CHECK(status16(18) == 0);
 	/* no bit left: fail closed, wipe, even with the right PIN */
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_WIPED);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_WIPED);
 	CHECK(status(0) == 0 && status(4) == 0);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_WIPED);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_WIPED);
 	reboot();
 	CHECK(status(0) == 0);
-	CHECK(pin_cmd(PDKEY_CMD_INIT, "123456") == PDKEY_WIPED);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, PASS1) == PDKEY_WIPED);
 }
 
 static void test_exhaustion_at_boot(void)
@@ -561,7 +577,7 @@ static void test_idle_lock(void)
 	CHECK(status16(16) == 0);
 	sign0(PDKEY_LOCKED);
 	/* poll() alone locks too */
-	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 	sim.now_ms += 6 * MIN_MS;
 	pdkey_core_poll();
 	sim.now_ms -= 6 * MIN_MS;    /* even if the clock was read again earlier */
@@ -574,7 +590,7 @@ static void test_absolute_lock(void)
 
 	init_unlock();
 	sim.now_ms = 0xFFFFFFFFu - 10u * MIN_MS; /* also crosses the 2^32 wrap */
-	pin_cmd(PDKEY_CMD_UNLOCK, "123456");
+	pin_cmd(PDKEY_CMD_UNLOCK, PASS1);
 	CHECK(slot_cmd(PDKEY_CMD_GENKEY, 0) == PDKEY_OK);
 	for (t = 1; t < 8; t++) {
 		sim.now_ms += 4 * MIN_MS;    /* used every 4 minutes */
@@ -587,8 +603,27 @@ static void test_absolute_lock(void)
 	sim.now_ms += 1;                 /* 30 min since UNLOCK */
 	sign0(PDKEY_LOCKED);
 	CHECK(status(2) == 0);
-	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "123456") == PDKEY_OK);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, PASS1) == PDKEY_OK);
 	sign0(PDKEY_OK);
+}
+
+static void test_passphrase_rules(void)
+{
+	fresh();
+	CHECK(status(20) == PDKEY_STEPPING_NONE);
+	sim.stepping = 2;
+	CHECK(status(20) == 2);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "nineteen bytes long") == PDKEY_PIN_TOO_SHORT);
+	CHECK(status(0) == 0);
+	CHECK(pin_cmd(PDKEY_CMD_INIT, "twenty bytes long ok") == PDKEY_OK);
+	/* UNLOCK takes any length and does not reveal the rule */
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "x") == PDKEY_BAD_PIN);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "short") == PDKEY_BAD_PIN);
+	CHECK(pin_cmd(PDKEY_CMD_UNLOCK, "twenty bytes long ok") == PDKEY_OK);
+	{
+		uint8_t z = 0;
+		CHECK(cmd(PDKEY_CMD_UNLOCK, &z, 1) == PDKEY_BAD_LENGTH);
+	}
 }
 
 int main(void)
@@ -610,6 +645,7 @@ int main(void)
 	RUN(test_exhaustion_at_boot);
 	RUN(test_idle_lock);
 	RUN(test_absolute_lock);
+	RUN(test_passphrase_rules);
 	printf("%d failure(s)\n", failures);
 	return failures ? 1 : 0;
 }

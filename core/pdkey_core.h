@@ -50,11 +50,13 @@ extern "C" {
 #define PDKEY_INTERNAL         8u
 #define PDKEY_NOT_INITIALISED  9u
 #define PDKEY_CONFIRM_TIMEOUT  10u
+#define PDKEY_PIN_TOO_SHORT    11u /* INIT/CHANGEPIN new passphrase < PDKEY_PASS_MIN */
 
 #define PDKEY_SLOT_ED25519   0u
 #define PDKEY_SLOT_RSA2048   1u
 
-#define PDKEY_PIN_MIN        6u
+#define PDKEY_PIN_MIN        1u  /* any length is accepted to unlock */
+#define PDKEY_PASS_MIN       20u /* minimum for a new passphrase (INIT, CHANGEPIN) */
 #define PDKEY_PIN_MAX        64u
 #define PDKEY_MAX_TRIES      5u
 
@@ -65,7 +67,10 @@ extern "C" {
 #define PDKEY_IDLE_LOCK_MS   (5u * 60u * 1000u)
 #define PDKEY_ABS_LOCK_MS    (30u * 60u * 1000u)
 
-#define PDKEY_STATUS_LEN     20u
+#define PDKEY_STATUS_LEN     21u
+
+/* STATUS chip_stepping: RP2350 revision (2 = A2, 4 = A4), or this for no chip */
+#define PDKEY_STEPPING_NONE  0xFFu
 
 /*
  * Platform hooks. All return 0 on success, nonzero on failure unless noted.
@@ -116,6 +121,9 @@ typedef struct pdkey_platform {
 	 */
 	int (*ctr_read)(void *ctx, uint32_t *count, uint32_t *max);
 	int (*ctr_burn)(void *ctx);
+
+	/* Chip stepping for STATUS (2 = A2, 4 = A4). NULL = PDKEY_STEPPING_NONE. */
+	uint8_t (*stepping)(void *ctx);
 } pdkey_platform;
 
 /*

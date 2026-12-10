@@ -19,8 +19,14 @@
 #ifndef PDKEY_ARGON2_BLOCKS
 #define PDKEY_ARGON2_BLOCKS 256u /* KiB of work area, see Decisions */
 #endif
+/*
+ * Passes for NEW passphrases. Estimated ~22.7 ms per pass on the RP2350 M33
+ * at 150 MHz (about 13k cycles per 1 KiB block, 256 blocks), so 72 passes
+ * is about 1.6 s per UNLOCK. Existing records keep the parameters they were
+ * sealed with (stored in the record), so changing this never locks anyone out.
+ */
 #ifndef PDKEY_ARGON2_PASSES
-#define PDKEY_ARGON2_PASSES 6u
+#define PDKEY_ARGON2_PASSES 72u
 #endif
 
 #define RSA_BITS        2048
@@ -31,7 +37,7 @@
 /* ---- persistent record ------------------------------------------------- */
 
 #define REC_MAGIC   0x524b4450u /* "PDKR" little-endian */
-#define REC_VERSION 2u
+#define REC_VERSION 3u
 #define REC_SIZE    2048u       /* bytes programmed per copy, multiple of 256 */
 
 /* Only uint8_t members, so there is no padding and the layout is fixed. */
@@ -47,6 +53,8 @@ struct rec {
 	uint8_t otp_base[4];     /* OTP attempt count at which tries_left was valid */
 	uint8_t flash_dsk[32];   /* only used while OTP is not provisioned */
 	uint8_t salt[16];
+	uint8_t kdf_blocks[4];   /* Argon2i parameters the MK was sealed with */
+	uint8_t kdf_passes[4];
 	/* master key wrapped under KEK = BLAKE2b(DSK || Argon2i(PIN, salt)) */
 	uint8_t mk_nonce[24];
 	uint8_t mk_mac[16];
@@ -441,16 +449,19 @@ void pdkey_core_reset(void)
 
 /* ---- PIN ---------------------------------------------------------------- */
 
-static void derive_kek(const uint8_t *pin, size_t pin_len, const uint8_t salt[16],
-                       uint8_t kek[32])
+static int derive_kek(const uint8_t *pin, size_t pin_len, const uint8_t salt[16],
+                      uint32_t blocks, uint32_t passes, uint8_t kek[32])
 {
 	crypto_argon2_config cfg;
 	crypto_argon2_inputs in;
 	uint8_t buf[64];
 
+	/* the work area is fixed; a record asking for more cannot be opened */
+	if (blocks < 8 || blocks > PDKEY_ARGON2_BLOCKS || passes < 1 || passes > 10000)
+		return -1;
 	cfg.algorithm = CRYPTO_ARGON2_I;
-	cfg.nb_blocks = PDKEY_ARGON2_BLOCKS;
-	cfg.nb_passes = PDKEY_ARGON2_PASSES;
+	cfg.nb_blocks = blocks;
+	cfg.nb_passes = passes;
 	cfg.nb_lanes = 1;
 	in.pass = pin;
 	in.pass_size = (uint32_t)pin_len;
@@ -461,6 +472,7 @@ static void derive_kek(const uint8_t *pin, size_t pin_len, const uint8_t salt[16
 	crypto_wipe(argon_work, sizeof(argon_work));
 	crypto_blake2b(kek, 32, buf, 64);
 	crypto_wipe(buf, sizeof(buf));
+	return 0;
 }
 
 static const uint8_t AD_MK[] = "pdkey-mk-v1";
@@ -471,7 +483,8 @@ static int pin_open(const uint8_t *pin, size_t pin_len, uint8_t mk_out[32])
 	uint8_t kek[32];
 	int r;
 
-	derive_kek(pin, pin_len, R.salt, kek);
+	if (derive_kek(pin, pin_len, R.salt, get32(R.kdf_blocks), get32(R.kdf_passes), kek) != 0)
+		return -1;
 	r = crypto_aead_unlock(mk_out, R.mk_mac, kek, R.mk_nonce,
 	                       AD_MK, sizeof(AD_MK) - 1, R.mk_ct, 32);
 	crypto_wipe(kek, sizeof(kek));
@@ -487,7 +500,10 @@ static int pin_seal(const uint8_t *pin, size_t pin_len, const uint8_t mk_in[32])
 
 	if (rng(R.salt, 16) != 0 || rng(R.mk_nonce, 24) != 0)
 		return -1;
-	derive_kek(pin, pin_len, R.salt, kek);
+	put32(R.kdf_blocks, PDKEY_ARGON2_BLOCKS);
+	put32(R.kdf_passes, PDKEY_ARGON2_PASSES);
+	if (derive_kek(pin, pin_len, R.salt, PDKEY_ARGON2_BLOCKS, PDKEY_ARGON2_PASSES, kek) != 0)
+		return -1;
 	crypto_aead_lock(R.mk_ct, R.mk_mac, kek, R.mk_nonce,
 	                 AD_MK, sizeof(AD_MK) - 1, mk_in, 32);
 	crypto_wipe(kek, sizeof(kek));
@@ -733,7 +749,8 @@ static int cmd_status(size_t plen, size_t *olen)
 	else
 		put16(out + 18, (uint16_t)(ctr_worn() ? 0 :
 		      (ctr_max - ctr_cur > 0xFFFEu ? 0xFFFEu : ctr_max - ctr_cur)));
-	*olen = 20;
+	out[20] = P->stepping ? P->stepping(P->ctx) : PDKEY_STEPPING_NONE;
+	*olen = PDKEY_STATUS_LEN;
 	return PDKEY_OK;
 }
 
@@ -749,6 +766,8 @@ static int cmd_init(const uint8_t *p, size_t plen)
 		return PDKEY_BAD_LENGTH;
 	if (R.initialised)
 		return PDKEY_BAD_REQUEST;
+	if (pin_len < PDKEY_PASS_MIN)
+		return PDKEY_PIN_TOO_SHORT;
 	if (ctr_worn())
 		return PDKEY_WIPED;
 	wipe_secrets();
@@ -807,6 +826,8 @@ static int cmd_changepin(const uint8_t *p, size_t plen, size_t *olen)
 		return PDKEY_BAD_LENGTH;
 	if (!R.initialised)
 		return PDKEY_NOT_INITIALISED;
+	if (nlen_pin < PDKEY_PASS_MIN)
+		return PDKEY_PIN_TOO_SHORT; /* before any try is spent */
 	if ((st = need_presence()) != PDKEY_OK)
 		return st;
 	st = pin_check_counted(opin, olen_pin, tmp, &tries);

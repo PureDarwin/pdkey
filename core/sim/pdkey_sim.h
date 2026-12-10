@@ -48,6 +48,8 @@ typedef struct pdkey_sim {
 	/* clock: milliseconds, set by the test */
 	uint32_t now_ms;
 
+	uint8_t stepping;                 /* STATUS chip_stepping, default NONE */
+
 	unsigned programs, erases;
 	uint8_t serial[8];
 } pdkey_sim;

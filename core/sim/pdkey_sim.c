@@ -114,6 +114,12 @@ static int sim_ctr_burn(void *ctx)
 	return 0;
 }
 
+static uint8_t sim_stepping(void *ctx)
+{
+	pdkey_sim *s = ctx;
+	return s->stepping;
+}
+
 void pdkey_sim_enable_counter(pdkey_sim *s, uint32_t max)
 {
 	s->ctr_enabled = 1;
@@ -138,6 +144,8 @@ void pdkey_sim_setup(pdkey_sim *s)
 	s->plat.now_ms = sim_now;
 	s->plat.ctr_read = sim_ctr_read;
 	s->plat.ctr_burn = sim_ctr_burn;
+	s->plat.stepping = sim_stepping;
+	s->stepping = PDKEY_STEPPING_NONE;
 	s->presence_answer = 1;
 	s->program_budget = -1;
 	memcpy(s->serial, "SIMPDKEY", 8);
