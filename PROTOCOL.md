@@ -277,8 +277,11 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     outside the build with `picotool seal --sign` and a secp256k1 boot key
     kept offline, always with a rollback version (rows 0xE40/E43/E46/E49,
     page 57, max 96). Page locks: 48 = S read-only, NS and bootloader none
-    (0x3d3d3d); 49..57 = S read-write, NS none, bootloader read-only
-    (0x1c1c1c); 2 = read-only for all (0x151515). Secure boot keeps PICOBOOT
+    (0x3d3d3d); 49..57 = S read-write, NS none, bootloader read-write
+    (0x0c0c0c), so the bootloader lock can never block the firmware's
+    counter burns through the bootrom API (no new denial of service:
+    holding the stick already allows a wipe by 5 wrong PINs); 2 =
+    read-only for all (0x151515). Secure boot keeps PICOBOOT
     for signed updates and disables the BOOTSEL MSD, UART and OTP boot, and
     debug. The firmware reads the DSK and the counter through the OTP data
     windows (OTP_DATA_BASE / OTP_DATA_RAW_BASE), which apply only the

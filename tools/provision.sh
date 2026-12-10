@@ -38,7 +38,7 @@ DEFAULT_ROLLBACK=1
 # (majority vote copies R1, R2).
 lock1() { printf '0x%02x%02x%02x' "$1" "$1" "$1"; }
 LOCK_DSK=$(lock1 $((1 | 3 << 2 | 3 << 4)))   # S read-only, NS none, BL none  = 0x3d3d3d
-LOCK_CTR=$(lock1 $((0 | 3 << 2 | 1 << 4)))   # S read-write, NS none, BL read = 0x1c1c1c
+LOCK_CTR=$(lock1 $((0 | 3 << 2 | 0 << 4)))   # S read-write, NS none, BL read-write = 0x0c0c0c
 LOCK_KEY=$(lock1 $((1 | 1 << 2 | 1 << 4)))   # page 2 boot keys: read-only all = 0x151515
 
 die() { echo "provision: $*" >&2; exit 1; }
@@ -171,7 +171,7 @@ cmd_lock_pages() {
 	confirm "Will write:
   PAGE48_LOCK1 = $LOCK_DSK  (DSK: Secure read-only, Non-secure none, bootloader/picotool none)
   PAGE${CTR_PAGES// /_LOCK1, PAGE}_LOCK1 = $LOCK_CTR each
-                            (attempt counter: Secure read-write, Non-secure none, bootloader read-only)
+                            (attempt counter: Secure read-write, Non-secure none, bootloader read-write)
   PAGE${RB_PAGE}_LOCK1 = $LOCK_CTR  (rollback rows: same, the bootrom burns them as Secure)
 Locks take effect at the next reset. After this, picotool can never read the DSK."
 	if [ "$DRY" = 0 ]; then

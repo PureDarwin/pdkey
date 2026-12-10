@@ -90,20 +90,27 @@ access.
 | page | what | LOCK_S | LOCK_NS | LOCK_BL | LOCK1 row |
 |------|------|--------|---------|---------|-----------|
 | 48 | DSK | read-only | none | none | 0x3d3d3d |
-| 49..56 | PIN attempt counter | read-write | none | read-only | 0x1c1c1c |
-| 57 | rollback version rows | read-write | none | read-only | 0x1c1c1c |
+| 49..56 | PIN attempt counter | read-write | none | read-write | 0x0c0c0c |
+| 57 | rollback version rows | read-write | none | read-write | 0x0c0c0c |
 
 - **Page 48:** the firmware runs in the Secure world and only reads the DSK.
   Non-secure code has no business with it. With PICOBOOT kept on, the
   bootloader must not be able to read it: LOCK_BL "inaccessible" makes the
   bootrom refuse `picotool otp get` on it.
 - **Pages 49..56:** the firmware (Secure) burns one bit per PIN attempt, so
-  it needs read-write. Non-secure needs nothing. The bootloader gets
-  read-only, so `picotool otp get` can still show how many lifetime
-  attempts are left. The counter is not secret, and read-only means nobody
-  can burn bits over USB.
+  it needs read-write. Non-secure needs nothing. The bootloader also gets
+  read-write. It is not clear whether the bootrom OTP API, which the firmware
+  uses to burn counter bits, applies the bootloader lock to the firmware. If
+  it did, a read-only bootloader lock would make every PIN attempt fail and
+  brick the stick for good. Read-write costs nothing new: someone holding the
+  stick could burn counter bits over PICOBOOT, but they can already wipe it
+  with 5 wrong PINs. `picotool otp get` still shows how many lifetime
+  attempts are left.
 - **Page 57:** the bootrom, running Secure, burns these rows when a firmware
-  with a higher rollback version boots, so it needs Secure read-write.
+  with a higher rollback version boots, so it needs Secure read-write. The
+  bootloader lock is read-write as for the counter pages. Over PICOBOOT,
+  someone holding the stick could only raise the rollback version: a denial
+  of service at worst, and the stick is already theirs to wipe.
 
 The locks take effect at the next reset. The script refuses to run if page 48
 is still blank.
