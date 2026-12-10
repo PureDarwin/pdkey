@@ -1,0 +1,142 @@
+/* SPDX-License-Identifier: MPL-2.0 OR BSD-2-Clause */
+/*
+ * pdkey core: transport-independent device logic.
+ *
+ * The firmware feeds whole reassembled request frames into
+ * pdkey_core_handle() and sends back the response frame it produces.
+ * Host tests do the same through an in-process fake transport, using the
+ * simulated platform in core/sim/.
+ */
+#ifndef PDKEY_CORE_H
+#define PDKEY_CORE_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Frame layout (PROTOCOL.md, "USB transport") */
+#define PDKEY_MAGIC          0x50u
+#define PDKEY_VERSION        1u
+#define PDKEY_HDR_LEN        8u
+#define PDKEY_MAX_PAYLOAD    1024u
+#define PDKEY_MAX_FRAME      (PDKEY_HDR_LEN + PDKEY_MAX_PAYLOAD)
+
+#define PDKEY_FW_VERSION     0x0100u
+
+/* Commands */
+#define PDKEY_CMD_STATUS     0x01u
+#define PDKEY_CMD_INIT       0x02u
+#define PDKEY_CMD_UNLOCK     0x03u
+#define PDKEY_CMD_LOCK       0x04u
+#define PDKEY_CMD_CHANGEPIN  0x05u
+#define PDKEY_CMD_GENKEY     0x10u
+#define PDKEY_CMD_IMPORT     0x11u
+#define PDKEY_CMD_PUBKEY     0x12u
+#define PDKEY_CMD_SIGN       0x13u
+#define PDKEY_CMD_DELETE     0x14u
+
+/* Status codes */
+#define PDKEY_OK               0u
+#define PDKEY_BAD_REQUEST      1u
+#define PDKEY_LOCKED           2u
+#define PDKEY_BAD_PIN          3u
+#define PDKEY_WIPED            4u
+#define PDKEY_NO_KEY           5u
+#define PDKEY_SLOT_FULL        6u
+#define PDKEY_BAD_LENGTH       7u
+#define PDKEY_INTERNAL         8u
+#define PDKEY_NOT_INITIALISED  9u
+#define PDKEY_CONFIRM_TIMEOUT  10u
+
+#define PDKEY_SLOT_ED25519   0u
+#define PDKEY_SLOT_RSA2048   1u
+
+#define PDKEY_PIN_MIN        6u
+#define PDKEY_PIN_MAX        64u
+#define PDKEY_MAX_TRIES      5u
+
+#define PDKEY_PRESENCE_TIMEOUT_MS 10000u
+
+/*
+ * Platform hooks. All return 0 on success, nonzero on failure unless noted.
+ *
+ * Storage region: `storage_size` bytes (64 KiB on the device), erase unit
+ * `erase_size` (4096), program unit 256. Offsets are relative to the start
+ * of the region. The core keeps two record copies, at 0 and size/2.
+ */
+typedef struct pdkey_platform {
+	void *ctx;
+
+	uint32_t storage_size;
+	uint32_t erase_size;
+	int (*storage_read)(void *ctx, uint32_t off, void *buf, size_t len);
+	int (*storage_erase)(void *ctx, uint32_t off, size_t len);
+	int (*storage_program)(void *ctx, uint32_t off, const void *buf, size_t len);
+
+	/* Fill buf with len random bytes from a hardware/OS RNG. */
+	int (*rng)(void *ctx, uint8_t *buf, size_t len);
+
+	/*
+	 * OTP device storage key. Return 1 and fill dsk if the OTP holds one,
+	 * 0 if not provisioned (the core then uses a DSK kept in flash and
+	 * reports provisioned = 0). May be NULL (= not provisioned).
+	 */
+	int (*otp_dsk)(void *ctx, uint8_t dsk[32]);
+
+	/*
+	 * User presence: block up to timeout_ms waiting for the button,
+	 * blinking the LED. Return 1 if pressed, 0 on timeout.
+	 */
+	int (*presence)(void *ctx, uint32_t timeout_ms);
+
+	/* 8-byte unique serial. */
+	void (*serial)(void *ctx, uint8_t serial[8]);
+} pdkey_platform;
+
+/*
+ * Load state from storage. Call once at boot (and in tests to simulate a
+ * reboot). The platform struct must outlive the core. Returns 0 on success.
+ */
+int pdkey_core_init(const pdkey_platform *plat);
+
+/* Drop the unlock state (USB reset / unplug). */
+void pdkey_core_reset(void);
+
+/*
+ * Handle one request frame (`len` bytes at `req`), write one response frame
+ * to `resp` (capacity `cap`, PDKEY_MAX_FRAME is always enough). Returns the
+ * response frame length, or 0 if nothing could be written (cap too small).
+ * Frames with bad magic/version/crc/length get a BAD_REQUEST or BAD_LENGTH
+ * response with the request's cmd byte echoed where it could be read.
+ * Response frames carry the status in the cmd byte position.
+ */
+size_t pdkey_core_handle(const uint8_t *req, size_t len, uint8_t *resp, size_t cap);
+
+/* Helpers shared with host code and tests. */
+uint16_t pdkey_crc16(const uint8_t *data, size_t len); /* CCITT-FALSE: poly 0x1021, init 0xFFFF */
+
+/* Build a frame; returns total length or 0 if it does not fit / too long. */
+size_t pdkey_frame_build(uint8_t *out, size_t cap, uint8_t cmd_or_status,
+                         const uint8_t *payload, size_t plen);
+
+/*
+ * Parse a frame. Returns 0 if valid and sets *cmd, *payload, *plen.
+ * Returns a PDKEY_* status (BAD_REQUEST / BAD_LENGTH) otherwise.
+ */
+int pdkey_frame_parse(const uint8_t *in, size_t len, uint8_t *cmd,
+                      const uint8_t **payload, size_t *plen);
+
+/*
+ * Total frame length announced by a partial frame header (>= 6 bytes
+ * available), for transport reassembly. Returns 0 if the header is invalid.
+ */
+size_t pdkey_frame_expected_len(const uint8_t *hdr, size_t have);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
