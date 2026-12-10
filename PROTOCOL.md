@@ -180,3 +180,67 @@ Recorded by the device-side implementation (core/, firmware/), 2026-12-10.
 15. Randomness on the device: BLAKE2b over raw TRNG ROSC samples (1536 bits
     per 32 output bytes) plus pico_rand output and a counter. pico_rand alone
     is a seeded xoroshiro and is not used on its own for key material.
+
+Recorded by the host-side implementation (host/, tests/), 2026-12-10.
+
+16. Host framing follows 1, 2 and 12: payload up to 2048, CRC-16/CCITT-FALSE,
+    no ZLP in either direction, the reader takes 64-byte packets until it has
+    8 + length bytes and rejects extra bytes. The libusb IN timeout is 300 s
+    to cover RSA key generation; OUT is 5 s. The first 0x2E8A:0x10FD device
+    with a vendor-class interface holding a bulk IN and a bulk OUT endpoint
+    is used.
+17. The sim transport (host/transport_sim.c) is compiled only into a test
+    build (`make WITH_SIM=1`, flake check `host-tests`) and then selected by
+    PDKEY_SIM=1. The shipped `pdkey-host` package has no sim code. In the sim,
+    PDKEY_SIM_FLASH=<file> keeps the 64 KiB flash across processes (each
+    process start is a fresh plug-in, so the device starts locked; one process
+    per file at a time) and PDKEY_SIM_PRESENCE=0 makes the button time out.
+18. CLI PINs: read from /dev/tty with echo off, or one PIN per line from
+    `--pin-fd N`. `init` and `changepin` ask twice on a tty, once from a fd.
+    `changepin` reads the old then the new PIN. genkey, import and delete send
+    the command first and, on LOCKED, read a PIN, UNLOCK and retry once. The
+    CLI also has `lock`. `unlock` leaves the device unlocked until unplug or
+    `lock`, as section PIN says.
+19. CLI import formats: slot 0 a file holding exactly the 32-byte raw seed,
+    slot 1 a PKCS#1 RSAPrivateKey in DER or PEM ("RSA PRIVATE KEY"); PKCS#8 is
+    refused with a hint to convert (`openssl rsa -traditional`).
+20. `pdkey pubkey 0` prints "ssh-ed25519 <base64> pdkey"; `pdkey pubkey 1`
+    prints a PEM "PUBLIC KEY" (SubjectPublicKeyInfo, rsaEncryption, NULL
+    params).
+21. PKCS#11 objects: handle 1/2 = slot 0 public/private, 3/4 = slot 1
+    public/private, present only when the slot holds a key. CKA_ID is one byte,
+    0x01 for slot 0 and 0x02 for slot 1. Labels "pdkey release ed25519" and
+    "pdkey secure boot rsa2048"; token label "pdkey", serial = hex of the
+    8-byte device serial. The private key objects carry only public attributes
+    and are CKA_PRIVATE = FALSE, so tools find them before login; CKA_SENSITIVE
+    TRUE, CKA_EXTRACTABLE FALSE, CKA_ALWAYS_SENSITIVE and CKA_NEVER_EXTRACTABLE
+    FALSE (an imported key existed outside the device), CKA_ALWAYS_AUTHENTICATE
+    FALSE. The token is CKF_WRITE_PROTECTED: no object creation, key generation
+    or PIN change through PKCS#11, the CLI does those.
+22. PKCS#11 Ed25519: CKK_EC_EDWARDS, CKA_EC_PARAMS = DER OID 1.3.101.112
+    (06 03 2B 65 70), CKA_EC_POINT = DER OCTET STRING of the 32-byte key.
+    CKM_EDDSA accepts no parameter or CK_EDDSA_PARAMS with phFlag FALSE and no
+    context (pure Ed25519 only). CKM_RSA_PKCS accepts exactly the 51-byte
+    SHA-256 DigestInfo (decision 11), anything else is CKR_DATA_LEN_RANGE.
+23. PKCS#11 login: C_Login(CKU_USER or CKU_CONTEXT_SPECIFIC, PIN) sends
+    UNLOCK; there is no SO (CKU_SO = CKR_FUNCTION_NOT_SUPPORTED) and no
+    protected authentication path (a NULL PIN is refused). C_Logout, and
+    closing the last session, send LOCK. Status mapping: LOCKED ->
+    CKR_USER_NOT_LOGGED_IN, BAD_PIN -> CKR_PIN_INCORRECT, WIPED ->
+    CKR_PIN_LOCKED, CONFIRM_TIMEOUT -> CKR_FUNCTION_CANCELED, NO_KEY ->
+    CKR_KEY_HANDLE_INVALID. Token flags report CKF_USER_PIN_COUNT_LOW,
+    _FINAL_TRY and _LOCKED from tries_left.
+24. OpenSSH 10.6p1 (nixpkgs) handles Ed25519 PKCS#11 keys: `ssh-keygen -D`
+    lists slot 0, and `ssh-keygen -Y sign` through ssh-agent (`ssh-add -s`)
+    gives SSHSIG signatures that `ssh-keygen -Y verify` accepts (tests/
+    run-tools.sh). No ECDSA P-256 fallback for slot 0 is needed.
+25. sbsign (sbsigntool 0.9.5) has no OpenSSL 3 provider support, only
+    `--engine`. Secure Boot signing goes through pkcs11-provider with OpenSSL
+    (tested: `openssl dgst -sign`, `openssl req -x509` with
+    "pkcs11:token=pdkey;object=pdkey%20secure%20boot%20rsa2048;type=private"),
+    or sbsign with the libp11 pkcs11 engine (not tested here):
+        OPENSSL_CONF=engine.cnf sbsign --engine pkcs11 \
+          --key "pkcs11:token=pdkey;object=pdkey%20secure%20boot%20rsa2048;type=private" \
+          --cert db.pem --output shim.efi.signed shim.efi
+    with engine.cnf loading libp11's pkcs11 engine and MODULE_PATH =
+    pdkey-pkcs11.so.
