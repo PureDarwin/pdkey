@@ -5,14 +5,26 @@
  * sign-only, non-extractable private key object. Object handles:
  *   1 = slot 0 public, 2 = slot 0 private (Ed25519, CKM_EDDSA)
  *   3 = slot 1 public, 4 = slot 1 private (RSA-2048, CKM_RSA_PKCS over a DigestInfo)
+ *
+ * The USB device is opened and claimed per operation and released right
+ * after, so the pdkey CLI, ssh-agent and OpenSSL can take turns. The login
+ * state lives here; the stick itself auto-locks (5 min idle, 30 min
+ * absolute) and a LOCKED reply maps to CKR_USER_NOT_LOGGED_IN.
  */
 #include "libpdkey.h"
 #include "pkcs11_min.h"
 
+#include <fcntl.h>
 #include <pthread.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
 
 #define EXPORT __attribute__((visibility("default")))
 #define MAX_SESSIONS 16
@@ -46,26 +58,53 @@ static void pad(CK_UTF8CHAR *dst, size_t n, const char *s)
 	memcpy(dst, s, l < n ? l : n);
 }
 
-static void drop_device(void)
+/*
+ * Open and claim the device for one operation. Another process may hold it
+ * for a moment (CLI, another agent): retry for up to 2 s.
+ */
+static int dev_get(void)
+{
+	if (dev)
+		return 0;
+	int rc = PDKEY_E_NODEV;
+	for (int i = 0; i < 40; i++) {
+		rc = pdkey_open(&dev);
+		if (rc != PDKEY_E_IO)
+			break;
+		struct timespec ts = {0, 50 * 1000 * 1000};
+		nanosleep(&ts, NULL);
+	}
+	return rc;
+}
+
+/* Release the device right after the operation. */
+static void dev_put(void)
 {
 	pdkey_close(dev);
 	dev = NULL;
+}
+
+static void drop_device(void)
+{
+	dev_put();
 	have_pub[0] = have_pub[1] = 0;
 	logged_in = 0;
 }
 
-/* Opens the device if needed and refreshes status and public keys. */
+/* Opens the device, refreshes status and public keys, releases it. */
 static CK_RV refresh(void)
 {
-	if (!dev && pdkey_open(&dev))
+	if (dev_get())
 		return CKR_TOKEN_NOT_PRESENT;
 	int rc = pdkey_get_status(dev, &st);
 	if (rc < 0) {
 		drop_device();
 		return CKR_DEVICE_REMOVED;
 	}
-	if (rc)
+	if (rc) {
+		dev_put();
 		return CKR_DEVICE_ERROR;
+	}
 	if (!st.unlocked)
 		logged_in = 0;
 	for (int s = 0; s < 2; s++) {
@@ -73,7 +112,43 @@ static CK_RV refresh(void)
 		if (st.slot_present[s] && pdkey_pubkey(dev, s, &pubs[s]) == 0)
 			have_pub[s] = 1;
 	}
+	dev_put();
 	return CKR_OK;
+}
+
+/*
+ * Tell the user to press BOOT: on the controlling terminal if there is one
+ * (never the host program's stdout/stderr), and as a desktop notification
+ * through notify-send if it happens to be installed. Returns the notifier
+ * pid (to reap after the signature) or -1.
+ */
+static void tty_say(const char *msg)
+{
+	int fd = open("/dev/tty", O_WRONLY | O_NOCTTY | O_CLOEXEC);
+	if (fd < 0)
+		return;
+	(void)!write(fd, msg, strlen(msg));
+	close(fd);
+}
+
+static pid_t prompt_presence(void)
+{
+	tty_say("pdkey: press the BOOT button on the stick\n");
+	if (!getenv("DISPLAY") && !getenv("WAYLAND_DISPLAY"))
+		return -1;
+	posix_spawn_file_actions_t fa;
+	pid_t pid = -1;
+	char *argv[] = {"notify-send", "-a", "pdkey", "pdkey",
+	                "Press the BOOT button on the stick", NULL};
+	if (posix_spawn_file_actions_init(&fa))
+		return -1;
+	posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+	posix_spawn_file_actions_addopen(&fa, 1, "/dev/null", O_WRONLY, 0);
+	posix_spawn_file_actions_addopen(&fa, 2, "/dev/null", O_WRONLY, 0);
+	if (posix_spawnp(&pid, "notify-send", &fa, NULL, argv, environ))
+		pid = -1;
+	posix_spawn_file_actions_destroy(&fa);
+	return pid;
 }
 
 static CK_RV map_rc(int rc)
@@ -479,8 +554,10 @@ static int any_session(void)
 /* Logging out of the token locks the device, also when the last session closes. */
 static void logout_device(void)
 {
-	if (dev && logged_in)
+	if (logged_in && dev_get() == 0) {
 		pdkey_lock(dev);
+		dev_put();
+	}
 	logged_in = 0;
 }
 
@@ -554,10 +631,11 @@ static CK_RV C_Login(CK_SESSION_HANDLE h, CK_USER_TYPE ut, CK_UTF8CHAR_PTR pin, 
 		rv = CKR_PIN_LEN_RANGE;
 	} else if (logged_in && ut == CKU_USER) {
 		rv = CKR_USER_ALREADY_LOGGED_IN;
-	} else if (!dev && refresh() != CKR_OK) {
+	} else if (dev_get()) {
 		rv = CKR_DEVICE_REMOVED;
 	} else {
 		rv = map_rc(pdkey_unlock(dev, (const char *)pin, len));
+		dev_put();
 		if (rv == CKR_OK)
 			logged_in = 1;
 	}
@@ -790,12 +868,21 @@ static CK_RV C_Sign(CK_SESSION_HANDLE h, CK_BYTE_PTR data, CK_ULONG len, CK_BYTE
 		rv = CKR_DATA_LEN_RANGE;
 		goto out;
 	}
-	if (!dev) {
+	if (dev_get()) {
 		rv = CKR_DEVICE_REMOVED;
 		goto out;
 	}
 	size_t n;
-	rv = map_rc(pdkey_sign(dev, slot, data, len, sig, *sig_len, &n));
+	pid_t note = prompt_presence();
+	int rc = pdkey_sign(dev, slot, data, len, sig, *sig_len, &n);
+	dev_put();
+	if (note > 0)
+		waitpid(note, NULL, 0);
+	if (rc == PDKEY_CONFIRM_TIMEOUT)
+		tty_say("pdkey: no BOOT button press within 10 s, signature refused\n");
+	else if (rc == PDKEY_LOCKED)
+		tty_say("pdkey: the stick locked itself (auto-lock), log in again\n");
+	rv = map_rc(rc);
 	if (rv == CKR_OK)
 		*sig_len = n;
 out:

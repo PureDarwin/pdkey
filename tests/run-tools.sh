@@ -39,6 +39,8 @@ if pdkey --pin-fd 3 init 3<"$T/shortpin" 2>"$T/short.err"; then bad "cli refuses
 	grep -q "6 random words" "$T/short.err" && ok "cli refuses a short passphrase" || bad "short passphrase message"; fi
 pdkey --pin-fd 3 init 3<"$T/pin" && ok "cli init" || bad "cli init"
 pdkey status | grep -q "initialised:  yes" && ok "cli status" || bad "cli status"
+if pdkey --pin-fd 3 init 3<"$T/pin" 2>"$T/init2.err"; then bad "second init refused"; else
+	grep -q "already initialised" "$T/init2.err" && ok "second init says already initialised" || bad "second init message"; fi
 # genkey on a locked device asks for the PIN (one line from the fd)
 pdkey --pin-fd 3 genkey 0 3<"$T/pin" >"$T/ed.pub" && ok "cli genkey 0" || bad "cli genkey 0"
 pdkey --pin-fd 3 genkey 1 3<"$T/pin" >"$T/rsa.pem" && ok "cli genkey 1" || bad "cli genkey 1"
@@ -81,6 +83,8 @@ EOF
 	AGENT_PID=$SSH_AGENT_PID
 	SSH_ASKPASS="$T/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0 \
 		ssh-add -s "$MODULE" </dev/null >"$T/add.out" 2>&1 && ok "ssh-add -s" || { bad "ssh-add -s"; cat "$T/add.out" >&2; }
+	# the agent keeps the module loaded but must not hold the device
+	pdkey status >/dev/null 2>&1 && ok "cli works while ssh-agent has the module" || bad "cli blocked by ssh-agent"
 	echo "PureDarwin release" >"$T/SHA256SUMS"
 	if ssh-keygen -Y sign -f "$T/ed.pub" -n file "$T/SHA256SUMS" >"$T/sign.out" 2>&1; then
 		ok "ssh-keygen -Y sign via agent"

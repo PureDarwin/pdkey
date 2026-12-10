@@ -46,7 +46,9 @@ static struct pdkey_dev *reopen(struct pdkey_dev *d)
 {
 	pdkey_close(d);
 	struct pdkey_dev *n = NULL;
+	setenv("PDKEY_SIM_REPLUG", "1", 1); /* unplug and plug back in */
 	int rc = pdkey_open(&n);
+	unsetenv("PDKEY_SIM_REPLUG");
 	if (rc) {
 		fprintf(stderr, "pdkey_open: %s\n", pdkey_strerror(rc));
 		exit(1);

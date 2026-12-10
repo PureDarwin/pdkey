@@ -5,10 +5,17 @@
  * directly on a simulated platform.
  *
  * PDKEY_SIM_FLASH=<path>: the 64 KiB sim flash is loaded from and saved to this
- *   file so state survives across processes (each open is a fresh "plug-in",
- *   i.e. the device starts locked). Without it the flash lives in RAM only.
- *   One process at a time per file: the core caches state in RAM.
+ *   file so state survives across processes. An open takes an exclusive
+ *   flock on <path>.lock and close drops it, like claiming the USB interface,
+ *   so two processes holding the "device" at once fail the same way libusb
+ *   does. Within one process the core stays alive between opens (the stick
+ *   stays plugged in, an unlock survives a close) as long as no other
+ *   process changed the flash meanwhile; a new process starts locked.
+ *   Without the variable the flash lives in RAM only.
  * PDKEY_SIM_PRESENCE=0: the button is never pressed (CONFIRM_TIMEOUT).
+ * PDKEY_SIM_REPLUG=1: this open simulates unplugging and replugging (locks).
+ * PDKEY_SIM_CLOCK=<file>: the sim clock in ms is read from this file (one
+ *   decimal number) before each command, to drive the auto-lock in tests.
  *
  * This file includes only the core headers; libpdkey.h is not included here
  * because both define the protocol constants.
@@ -20,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <unistd.h>
 
 /* From libpdkey.h, repeated to keep the two headers apart. */
@@ -37,10 +45,27 @@ int pdkey_transport_sim_open(struct pdkey_transport *t);
 struct sim_ctx {
 	pdkey_sim sim;
 	char *path;
+	int lock_fd;
+	int open;
+	int core_ready;
 };
 
-/* Only one core instance exists per process. */
-static int sim_open_count;
+/* One simulated stick per process, kept across opens. */
+static struct sim_ctx g;
+static uint8_t file_buf[PDKEY_SIM_FLASH_SIZE];
+
+static void read_clock(struct sim_ctx *c)
+{
+	const char *p = getenv("PDKEY_SIM_CLOCK");
+	FILE *f;
+	unsigned long v;
+
+	if (!p || !*p || !(f = fopen(p, "r")))
+		return;
+	if (fscanf(f, "%lu", &v) == 1)
+		c->sim.now_ms = (uint32_t)v;
+	fclose(f);
+}
 
 static int save_flash(struct sim_ctx *c)
 {
@@ -85,6 +110,7 @@ static int sim_xfer(void *vctx, const uint8_t *req, size_t req_len, uint8_t *res
 	}
 	if (got != want)
 		return E_IO;
+	read_clock(c);
 	size_t r = pdkey_sim_transact(in, got, resp, cap);
 	memset(in, 0, sizeof(in));
 	if (r == 0)
@@ -97,49 +123,72 @@ static int sim_xfer(void *vctx, const uint8_t *req, size_t req_len, uint8_t *res
 static void sim_close(void *vctx)
 {
 	struct sim_ctx *c = vctx;
-	pdkey_core_reset();
-	free(c->path);
-	memset(c, 0, sizeof(*c));
-	free(c);
-	sim_open_count--;
+	if (c->lock_fd >= 0) {
+		flock(c->lock_fd, LOCK_UN);
+		close(c->lock_fd);
+	}
+	c->lock_fd = -1;
+	c->open = 0;
 }
 
 int pdkey_transport_sim_open(struct pdkey_transport *t)
 {
-	if (sim_open_count)
+	struct sim_ctx *c = &g;
+	if (c->open)
 		return E_IO;
-	struct sim_ctx *c = calloc(1, sizeof(*c));
-	if (!c)
-		return E_NOMEM;
-	pdkey_sim_setup(&c->sim);
-	const char *p = getenv("PDKEY_SIM_PRESENCE");
-	if (p && strcmp(p, "0") == 0)
-		c->sim.presence_answer = 0;
-	const char *path = getenv("PDKEY_SIM_FLASH");
-	if (path && *path) {
-		c->path = strdup(path);
-		if (!c->path) {
-			free(c);
+	if (!c->core_ready) {
+		pdkey_sim_setup(&c->sim);
+		const char *path = getenv("PDKEY_SIM_FLASH");
+		if (path && *path && !(c->path = strdup(path)))
 			return E_NOMEM;
+	}
+	const char *p = getenv("PDKEY_SIM_PRESENCE");
+	c->sim.presence_answer = !(p && strcmp(p, "0") == 0);
+	c->lock_fd = -1;
+	int reload = !c->core_ready;
+	if (c->path) {
+		size_t pl = strlen(c->path);
+		char *lp = malloc(pl + 6);
+		if (!lp)
+			return E_NOMEM;
+		memcpy(lp, c->path, pl);
+		memcpy(lp + pl, ".lock", 6);
+		c->lock_fd = open(lp, O_RDWR | O_CREAT | O_CLOEXEC, 0600);
+		free(lp);
+		if (c->lock_fd < 0)
+			return E_IO;
+		if (flock(c->lock_fd, LOCK_EX | LOCK_NB)) {
+			close(c->lock_fd); /* busy: held by another process */
+			c->lock_fd = -1;
+			return E_IO;
 		}
-		int fd = open(path, O_RDONLY | O_CLOEXEC);
+		int fd = open(c->path, O_RDONLY | O_CLOEXEC);
 		if (fd >= 0) {
-			ssize_t n = read(fd, c->sim.flash, sizeof(c->sim.flash));
+			ssize_t n = read(fd, file_buf, sizeof(file_buf));
 			close(fd);
-			if (n != (ssize_t)sizeof(c->sim.flash)) {
-				fprintf(stderr, "pdkey sim: %s is not a sim flash image\n", path);
-				free(c->path);
-				free(c);
+			if (n != (ssize_t)sizeof(file_buf)) {
+				fprintf(stderr, "pdkey sim: %s is not a sim flash image\n", c->path);
+				sim_close(c);
 				return E_IO;
+			}
+			if (memcmp(file_buf, c->sim.flash, sizeof(file_buf)) != 0) {
+				memcpy(c->sim.flash, file_buf, sizeof(file_buf));
+				reload = 1; /* another process changed it: replug */
 			}
 		}
 	}
-	if (pdkey_core_init(&c->sim.plat)) {
-		free(c->path);
-		free(c);
-		return E_IO;
+	const char *rp = getenv("PDKEY_SIM_REPLUG");
+	if (rp && strcmp(rp, "1") == 0)
+		reload = 1;
+	read_clock(c);
+	if (reload) {
+		if (pdkey_core_init(&c->sim.plat)) {
+			sim_close(c);
+			return E_IO;
+		}
+		c->core_ready = 1;
 	}
-	sim_open_count++;
+	c->open = 1;
 	t->xfer = sim_xfer;
 	t->close = sim_close;
 	t->ctx = c;

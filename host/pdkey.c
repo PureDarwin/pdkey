@@ -286,12 +286,21 @@ int main(int argc, char **argv)
 	} else if (strcmp(cmd, "init") == 0) {
 		char pin[PDKEY_PIN_MAX + 2];
 		struct pdkey_status_info st;
-		if (pdkey_get_status(d, &st) == 0)
+		int already = 0;
+		if (pdkey_get_status(d, &st) == 0) {
 			warn_stepping(st.chip_stepping);
-		int n = read_new_pin(pin, sizeof(pin));
-		rc = n < 0 ? PDKEY_E_ARG : pdkey_init(d, pin, (size_t)n);
-		pdkey_wipe(pin, sizeof(pin));
-		ret = report(rc, d);
+			already = st.initialised;
+		}
+		if (already) {
+			fprintf(stderr, "pdkey: already initialised, use 'pdkey changepin', "
+			        "or wipe it (5 wrong passphrases) to start over\n");
+			ret = 1;
+		} else {
+			int n = read_new_pin(pin, sizeof(pin));
+			rc = n < 0 ? PDKEY_E_ARG : pdkey_init(d, pin, (size_t)n);
+			pdkey_wipe(pin, sizeof(pin));
+			ret = report(rc, d);
+		}
 	} else if (strcmp(cmd, "unlock") == 0) {
 		ret = report(do_unlock(d), d);
 	} else if (strcmp(cmd, "lock") == 0) {
