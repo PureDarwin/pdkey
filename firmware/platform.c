@@ -168,10 +168,20 @@ static int ctr_burn(void *ctx)
 	return -1; /* exhausted */
 }
 
+/*
+ * Chip stepping for STATUS. The bootrom version byte (rp2350_rom_version(),
+ * ROM address 0x13) is 2 for A2, 3 for A3, 4 for A4. rp2350_chip_version()
+ * decodes the SYSINFO revision field, which per the pico-sdk only tells
+ * A0..A2 apart and reports 3 on an A4, so it is only a fallback if the ROM
+ * byte is out of range.
+ */
 static uint8_t stepping(void *ctx)
 {
 	(void)ctx;
-	return rp2350_chip_version(); /* 2 = A2, 4 = A4 */
+	uint8_t v = rp2350_rom_version();
+	if (v >= 1 && v <= 15)
+		return v;
+	return rp2350_chip_version();
 }
 
 static uint32_t now_ms(void *ctx)

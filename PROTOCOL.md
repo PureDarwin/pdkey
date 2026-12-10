@@ -307,11 +307,14 @@ Recorded by the host-side implementation (host/, tests/), 2026-12-10.
     (INIT, CHANGEPIN) and never locks out existing records. The 10 s button
     window and the auto-lock timers are separate clocks and unaffected; the
     host's 300 s USB timeout covers it.
-31. STATUS byte 20, chip_stepping: rp2350_chip_version() on the device
-    (2 = A2, 4 = A4), 0xFF on the simulator. STATUS is 21 bytes; hosts
-    accept 20 (chip unknown) or more. The CLI warns on `status` and `init`
-    when the stepping is below 4: "A2 stepping: OTP can be read with a
-    glitch attack, the passphrase is the main protection."
+31. STATUS byte 20, chip_stepping: the bootrom version byte on the device
+    (rp2350_rom_version(), ROM address 0x13: 2 = A2, 3 = A3, 4 = A4).
+    SYSINFO's rp2350_chip_version() only tells A0..A2 apart and reads 3 on
+    an A4, so it is used only if the ROM byte is out of range. 0xFF on the
+    simulator. STATUS is 21 bytes or more; hosts accept 20 (chip unknown).
+    The CLI warns on `status` and `init` when the stepping is below 4: "A2
+    stepping: OTP can be read with a glitch attack, the passphrase is the
+    main protection."
 32. Status LED is a build option: PDKEY_LED=gpio|ws2812|none, PDKEY_LED_PIN.
     The WS2812 is driven by PIO (program from pico-examples, BSD-3), GRB at
     low brightness. Cues: blinking blue while waiting for BOOT, green flash
