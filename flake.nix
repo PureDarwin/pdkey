@@ -6,9 +6,16 @@
 
   outputs = { self, nixpkgs }:
     let
-      system = "x86_64-linux";
+      lib = nixpkgs.lib;
+      # Host tools and the core library build on Linux and macOS; the firmware
+      # is built on x86_64-linux only (the UF2 is the same for every host).
+      hostSystems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
+      forAllSystems = lib.genAttrs hostSystems;
+
+      perSystem = system:
+    let
       pkgs = nixpkgs.legacyPackages.${system};
-      lib = pkgs.lib;
+      isLinux = pkgs.stdenv.hostPlatform.isLinux;
 
       # Vendored crypto, fetched not copied.
       monocypher = pkgs.fetchFromGitHub {
@@ -132,7 +139,10 @@
           root = ./.;
           fileset = lib.fileset.unions [ ./host/libpdkey.h ./host/pkcs11_min.h ./tests ];
         };
-        nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl pkgs.sbsigntool ];
+        # systemd-sbsign and sbsigntool exist on Linux only; macOS skips the
+        # Secure Boot signing test (that is a Linux task).
+        nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl ]
+          ++ lib.optional isLinux pkgs.sbsigntool;
         buildInputs = [ pkgs.openssl pkgs.libusb1 ];
         buildPhase = ''
           cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_host tests/test_host.c \
@@ -167,25 +177,39 @@
           )
           bash tests/run-multi.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
             ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
-          PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign \
-          PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi \
+          ${lib.optionalString isLinux ''
+          export PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign
+          export PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi
+          ''}
           bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
             ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
         '';
         installPhase = "touch $out";
       };
     in
+      {
+        inherit core host hostTests;
+        firmwares = {
+          inherit firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22
+            firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22
+            firmware-pico2w firmware-passphrase-pico2w;
+        };
+      };
+    in
     {
-      packages.${system} = {
-        inherit core firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22
-          firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22
-          firmware-pico2w firmware-passphrase-pico2w;
-        pdkey-host = host;
-        default = firmware;
-      };
-      checks.${system} = {
-        core-tests = core;
-        host-tests = hostTests;
-      };
+      packages = forAllSystems (system:
+        let p = perSystem system; in
+        {
+          inherit (p) core;
+          pdkey-host = p.host;
+          default = p.host;
+        }
+        // lib.optionalAttrs (system == "x86_64-linux") (p.firmwares // { default = p.firmwares.firmware; }));
+      checks = forAllSystems (system:
+        let p = perSystem system; in
+        {
+          core-tests = p.core;
+          host-tests = p.hostTests;
+        });
     };
 }
