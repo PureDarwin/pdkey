@@ -92,6 +92,20 @@ $out"
 	printf '%s\n' "$v"
 }
 
+# page 48 locked against the bootloader: PAGE48_LOCK1 reads back as LOCK_DSK (RP2350 A2), or, as the A4 bootrom
+# does, the read of PAGE48_LOCK1 itself is refused by page 48's bootloader lock. Either way the DSK row must be refused.
+dsk_page_locked() {
+	local out
+	if "$PICOTOOL" otp get -n -e "$DSK_ROW" 2>/dev/null | grep -q '^ *VALUE'; then
+		return 1
+	fi
+	out=$("$PICOTOOL" otp get -n PAGE48_LOCK1 2>&1) && {
+		printf '%s\n' "$out" | grep -q "^ *VALUE $LOCK_DSK" && return 0
+		return 1
+	}
+	printf '%s\n' "$out" | grep -q 'permission failure'
+}
+
 need_file() { [ -f "$1" ] || die "no such file: $1"; }
 
 # ---- bootkey ----
@@ -221,8 +235,7 @@ cmd_secure_boot() {
 	[ "$DRY" = 1 ] || need_file "$otp"
 	if [ "$DRY" = 0 ]; then
 		"$JQ" -e '.bootkey0 | length == 32' "$otp" >/dev/null || die "$otp has no boot key hash"
-		v=$(otp_row_value PAGE48_LOCK1)
-		[ "$v" = "$LOCK_DSK" ] || die "PAGE48_LOCK1 is $v, not $LOCK_DSK: run dsk and lock-pages first"
+		dsk_page_locked || die "page 48 is not locked against the bootloader: run dsk and lock-pages first, and replug"
 	fi
 	banner_irreversible
 	confirm "Will write, in this order:
@@ -302,7 +315,14 @@ cmd_verify() {
 		fi
 	done
 	row PAGE2_LOCK1 "$LOCK_KEY"
-	row PAGE48_LOCK1 "$LOCK_DSK"
+	if [ "$DRY" = 1 ]; then
+		run "$PICOTOOL" otp get -n PAGE48_LOCK1
+	elif dsk_page_locked; then
+		say "ok    PAGE48_LOCK1                                  $LOCK_DSK or refused to the bootloader (A4)"
+	else
+		say "FAIL  PAGE48_LOCK1                                  not $LOCK_DSK and not refused"
+		FAILS=$((FAILS + 1))
+	fi
 	for p in $CTR_PAGES $RB_PAGE; do
 		row "PAGE${p}_LOCK1" "$LOCK_CTR"
 	done
