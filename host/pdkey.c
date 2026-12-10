@@ -115,6 +115,12 @@ static int read_new_pin(char *buf, size_t cap)
 	return n;
 }
 
+static void note_presence(uint8_t mode)
+{
+	if (mode == PDKEY_PRESENCE_PASSPHRASE)
+		fprintf(stderr, "pdkey: note: passphrase mode: no button, see PROVISIONING.md 'Advanced'\n");
+}
+
 static void warn_stepping(uint8_t s)
 {
 	if (s != 0xFF && s < 4)
@@ -357,8 +363,10 @@ int main(int argc, char **argv)
 			printf("slot 0 (Ed25519):  %s\n", st.slot_present[0] ? "key" : "empty");
 			printf("slot 1 (RSA-2048): %s\n", st.slot_present[1] ? "key" : "empty");
 		}
-		if (rc == 0)
+		if (rc == 0) {
 			warn_stepping(st.chip_stepping);
+			note_presence(st.presence_mode);
+		}
 		ret = report(rc, d);
 	} else if (strcmp(cmd, "init") == 0) {
 		char pin[PDKEY_PIN_MAX + 2];
@@ -366,6 +374,7 @@ int main(int argc, char **argv)
 		int already = 0;
 		if (pdkey_get_status(d, &st) == 0) {
 			warn_stepping(st.chip_stepping);
+			note_presence(st.presence_mode);
 			already = st.initialised;
 		}
 		if (already) {
