@@ -90,7 +90,7 @@ of its public key.
 
 ### 2. seal
 
-Signs the firmware with `picotool seal --sign`, with version 1.0 and rollback version 1
+Signs the firmware with `picotool seal --sign`, with version 1.1 and rollback version 1
 (see "Updates and rollback"). It checks that `picotool info -a` reports
 `signature: verified` and that `otp.json` holds the boot key hash. The build never sees
 the key.

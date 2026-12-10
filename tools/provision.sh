@@ -179,7 +179,7 @@ replaces the button." "passphrase mode"
 	run rm -f "$out/otp.json"
 	# shellcheck disable=SC2086 # RB_ROWS is a word list on purpose
 	run "$PICOTOOL" seal --sign "$elf" "$out/pdkey-signed.elf" "$key" "$out/otp.json" \
-		--major 1 --minor 0 --rollback "$rb" $RB_ROWS
+		--major 1 --minor 1 --rollback "$rb" $RB_ROWS
 	run "$PICOTOOL" uf2 convert "$out/pdkey-signed.elf" "$out/pdkey-signed.uf2"
 	if [ "$DRY" = 0 ]; then
 		"$PICOTOOL" info -a "$out/pdkey-signed.uf2" | tee "$out/info.txt" |
