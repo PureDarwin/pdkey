@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Argon2i on the device plus up to 10 s of waiting for the button. */
-#define PDKEY_USB_TIMEOUT_MS 30000
+/* OUT packets are taken at once. IN waits for Argon2i, up to 10 s for the button and
+   RSA key generation on the M33, which can take a minute or more (PROTOCOL.md). */
+#define PDKEY_USB_OUT_TIMEOUT_MS 5000
+#define PDKEY_USB_TIMEOUT_MS 300000
 
 struct usb_ctx {
 	libusb_context *lu;
@@ -25,7 +27,7 @@ static int usb_xfer(void *vctx, const uint8_t *req, size_t req_len, uint8_t *res
 	for (size_t off = 0; off < req_len; off += PDKEY_PACKET) {
 		size_t n = req_len - off < PDKEY_PACKET ? req_len - off : PDKEY_PACKET;
 		if (libusb_bulk_transfer(c->h, c->ep_out, (uint8_t *)req + off, (int)n, &done,
-		                         PDKEY_USB_TIMEOUT_MS) || (size_t)done != n)
+		                         PDKEY_USB_OUT_TIMEOUT_MS) || (size_t)done != n)
 			return PDKEY_E_IO;
 	}
 	/* IN: reassemble until header + payload length is complete. */
