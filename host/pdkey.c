@@ -250,8 +250,16 @@ int main(int argc, char **argv)
 			printf("\nfirmware:     %u.%u\n", st.fw_version >> 8, st.fw_version & 0xff);
 			printf("initialised:  %s\n", st.initialised ? "yes" : "no");
 			printf("provisioned:  %s\n", st.provisioned ? "yes (OTP)" : "no (development)");
-			printf("unlocked:     %s\n", st.unlocked ? "yes" : "no");
+			if (st.unlocked)
+				printf("unlocked:     yes, auto-lock in %u s\n", st.lock_in_s);
+			else
+				printf("unlocked:     no\n");
 			printf("tries left:   %u\n", st.tries_left);
+			if (st.attempts_left == 0xFFFF)
+				printf("OTP counter:  none (development)\n");
+			else
+				printf("OTP counter:  %u PIN attempts left in the device's life\n",
+				       st.attempts_left);
 			printf("slot 0 (Ed25519):  %s\n", st.slot_present[0] ? "key" : "empty");
 			printf("slot 1 (RSA-2048): %s\n", st.slot_present[1] ? "key" : "empty");
 		}

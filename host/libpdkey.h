@@ -69,6 +69,8 @@ struct pdkey_status_info {
 	uint8_t slot_present[2];
 	uint8_t serial[8];
 	uint16_t fw_version;
+	uint16_t lock_in_s;        /* seconds until auto-lock, 0 when locked */
+	uint16_t attempts_left;    /* lifetime PIN attempts left (OTP), 0xFFFF = no counter */
 };
 
 struct pdkey_pubkey {

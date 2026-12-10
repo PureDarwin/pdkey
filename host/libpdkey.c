@@ -149,7 +149,7 @@ int pdkey_get_status(struct pdkey_dev *d, struct pdkey_status_info *st)
 	int rc = pdkey_command(d, PDKEY_CMD_STATUS, NULL, 0, b, sizeof(b), &n);
 	if (rc)
 		return rc;
-	if (n != 16)
+	if (n < 20) /* firmware 1.0 sends 20 bytes; more is room for later fields */
 		return PDKEY_E_PROTO;
 	st->initialised = b[0];
 	st->provisioned = b[1];
@@ -159,6 +159,8 @@ int pdkey_get_status(struct pdkey_dev *d, struct pdkey_status_info *st)
 	st->slot_present[1] = b[5];
 	memcpy(st->serial, b + 6, 8);
 	st->fw_version = (uint16_t)(b[14] | (b[15] << 8));
+	st->lock_in_s = (uint16_t)(b[16] | (b[17] << 8));
+	st->attempts_left = (uint16_t)(b[18] | (b[19] << 8));
 	return 0;
 }
 
