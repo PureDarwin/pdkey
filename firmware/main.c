@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "pico/stdlib.h"
+#include "pico/binary_info.h"
 #include "tusb.h"
 
 #include "pdkey_core.h"
@@ -98,6 +99,13 @@ static void poll_rx(void)
 #endif
 	}
 }
+
+/* tools/provision.sh seal looks for this string to recognise passphrase-mode images */
+#if PDKEY_PRESENCE_MODE == PDKEY_PRESENCE_PASSPHRASE
+bi_decl(bi_program_feature("pdkey presence: passphrase"))
+#else
+bi_decl(bi_program_feature("pdkey presence: button"))
+#endif
 
 int main(void)
 {
