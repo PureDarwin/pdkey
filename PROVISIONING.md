@@ -21,6 +21,19 @@ Pick the build that matches the board:
 | `.#firmware` | plain LED on the board's default pin (Pico 2) |
 | `.#firmware-ws2812-gpio16` | WS2812 RGB LED on GPIO16 |
 | `.#firmware-ws2812-gpio22` | WS2812 RGB LED on GPIO22 |
+| `.#firmware-pico2w` | Raspberry Pi Pico 2 W, no LED |
+
+Passphrase-mode builds have the same names with `passphrase` in them, for
+example `.#firmware-passphrase-ws2812-gpio16` and
+`.#firmware-passphrase-pico2w` (see "Headless server").
+
+- **Pico 2 W** (the A2 backup stick): use the `-pico2w` builds. On this
+  board GPIO 23, 24, 25 and 29 belong to the CYW43 wireless chip; GPIO25 is
+  its SPI chip select, not an LED. The plain `.#firmware` would toggle it.
+  The `-pico2w` builds use `PICO_BOARD=pico2_w` with no LED. They link no
+  wireless driver and leave those pins alone. Flash is 4 MB, so the key
+  storage sits at 0x3F0000, the last 64 KiB.
+- **"RP2350 USB" stick:** the ws2812 builds.
 
 The "RP2350 USB" stick has a WS2812 on GPIO16 or GPIO22 (the silkscreen
 near the LED may say 22). Flash both in development mode and keep the one
@@ -29,7 +42,7 @@ colours look swapped, the LED is RGB-ordered rather than GRB; the cues still
 differ by colour. Other boards: `cmake -DPDKEY_LED=ws2812|gpio|none
 -DPDKEY_LED_PIN=<n>`. The Pico 2 W's LED hangs off the CYW43 Wi-Fi chip,
 which pdkey does not drive, so on a Pico 2 W there is no LED cue at all:
-watch for the host prompt instead.
+watch for the host prompt instead. Use the `-pico2w` builds there.
 
 ## Before you start
 

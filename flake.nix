@@ -57,7 +57,7 @@
       };
 
       # led: "gpio" (board LED), "ws2812" (RGB LED on ledPin) or "none".
-      mkFirmware = { suffix ? "", led ? "gpio", ledPin ? "", presence ? "button" }: pkgs.stdenv.mkDerivation {
+      mkFirmware = { suffix ? "", led ? "gpio", ledPin ? "", presence ? "button", board ? "pico2" }: pkgs.stdenv.mkDerivation {
         pname = "pdkey-firmware${suffix}";
         version = "0.1";
         src = lib.fileset.toSource {
@@ -74,7 +74,7 @@
             -DPICO_TOOLCHAIN_PATH=${pkgs.gcc-arm-embedded} \
             -DPICO_TINYUSB_PATH=${tinyusb} \
             -Dpicotool_DIR=${pkgs.picotool}/lib/cmake/picotool \
-            -DPDKEY_LED=${led} -DPDKEY_LED_PIN=${ledPin} -DPDKEY_PRESENCE=${presence} \
+            -DPDKEY_LED=${led} -DPDKEY_LED_PIN=${ledPin} -DPDKEY_PRESENCE=${presence} -DPICO_BOARD=${board} \
             ${lib.concatStringsSep " " cryptoFlags}
           cmake --build build -j $NIX_BUILD_CORES
           runHook postBuild
@@ -94,6 +94,12 @@
       firmware-passphrase = mkFirmware { suffix = "-passphrase"; presence = "passphrase"; };
       firmware-passphrase-ws2812-gpio16 = mkFirmware {
         suffix = "-passphrase-ws2812-gpio16"; led = "ws2812"; ledPin = "16"; presence = "passphrase";
+      };
+      # Pico 2 W: GPIO 23/24/25/29 belong to the CYW43 wireless chip, so no
+      # LED at all (pdkey does not drive CYW43; nothing wireless is linked).
+      firmware-pico2w = mkFirmware { suffix = "-pico2w"; led = "none"; board = "pico2_w"; };
+      firmware-passphrase-pico2w = mkFirmware {
+        suffix = "-passphrase-pico2w"; led = "none"; board = "pico2_w"; presence = "passphrase";
       };
       firmware-passphrase-ws2812-gpio22 = mkFirmware {
         suffix = "-passphrase-ws2812-gpio22"; led = "ws2812"; ledPin = "22"; presence = "passphrase";
@@ -172,7 +178,8 @@
     {
       packages.${system} = {
         inherit core firmware firmware-ws2812-gpio16 firmware-ws2812-gpio22
-          firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22;
+          firmware-passphrase firmware-passphrase-ws2812-gpio16 firmware-passphrase-ws2812-gpio22
+          firmware-pico2w firmware-passphrase-pico2w;
         pdkey-host = host;
         default = firmware;
       };
