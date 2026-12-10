@@ -65,6 +65,19 @@ confirm() {
 	[ "$a" = y ] || [ "$a" = Y ] || die "aborted, nothing written"
 }
 
+# Ask for an exact phrase (not just y): for choices that weaken the default protection.
+confirm_typed() { # message phrase
+	say ""
+	say "$1"
+	if [ "$DRY" = 1 ]; then
+		say "(dry run: would ask to type '$2', continuing)"
+		return 0
+	fi
+	local a
+	read -r -p "Type '$2' to continue: " a </dev/tty
+	[ "$a" = "$2" ] || die "aborted, nothing sealed"
+}
+
 banner_irreversible() {
 	say "##########################################################"
 	say "#  IRREVERSIBLE: OTP bits can never be cleared again.    #"
@@ -128,6 +141,18 @@ seal() { # keydir elf outdir rollback
 	[ "$DRY" = 1 ] || { need_file "$key"; need_file "$elf"; }
 	case $rb in ''|*[!0-9]*) die "rollback version must be a number" ;; esac
 	[ "$rb" -le 96 ] || die "rollback version > 96 does not fit the 4 RBIT3 rows"
+	# Passphrase-mode firmware carries the binary-info feature "pdkey presence: passphrase".
+	if [ -f "$elf" ] && grep -a -q 'pdkey presence: passphrase' "$elf"; then
+		confirm_typed "WARNING: $elf is a PASSPHRASE-MODE build. It needs no BOOT button press:
+an unlock allows one key operation and the stick relocks. That is meant for headless
+hosts you audit. A compromised host that sees the passphrase once can then sign
+whatever it wants, whenever it wants; in the default button mode a person must press
+BOOT for every signature and malware cannot. Seal a button build unless you have
+read PROVISIONING.md 'Advanced: headless hosts' and accept that the host's integrity
+replaces the button." "passphrase mode"
+	elif [ "$DRY" = 1 ] && [ ! -f "$elf" ]; then
+		say "(dry run: would check $elf for passphrase mode and ask to type 'passphrase mode' if so)"
+	fi
 	say "Sealing $elf with $key, rollback version $rb (rows $RB_ROWS)."
 	run mkdir -p "$out"
 	run rm -f "$out/otp.json"
