@@ -3,8 +3,11 @@
   description = "pdkey: PureDarwin release signing key (RP2350)";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
+  # nixpkgs 26.11 dropped x86_64-darwin; 26.05 is its last release, used for
+  # Intel Macs only.
+  inputs.nixpkgs-x86_64-darwin.url = "github:NixOS/nixpkgs/nixpkgs-26.05-darwin";
 
-  outputs = { self, nixpkgs }:
+  outputs = { self, nixpkgs, nixpkgs-x86_64-darwin }:
     let
       lib = nixpkgs.lib;
       # Host tools and the core library build on Linux and macOS; the firmware
@@ -14,7 +17,7 @@
 
       perSystem = system:
     let
-      pkgs = nixpkgs.legacyPackages.${system};
+      pkgs = (if system == "x86_64-darwin" then nixpkgs-x86_64-darwin else nixpkgs).legacyPackages.${system};
       isLinux = pkgs.stdenv.hostPlatform.isLinux;
 
       # Vendored crypto, fetched not copied.
