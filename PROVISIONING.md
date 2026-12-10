@@ -349,6 +349,53 @@ These go to PureDarwin's `tools/release/release-key.pub` and
         SUBSYSTEM=="usb", ATTR{idVendor}=="2e8a", ATTR{idProduct}=="10fd", MODE="0600", OWNER="<user>"
       '';
 
+## macOS
+
+The host tools (`pdkey`, `pdkey-pkcs11.so`, libpdkey) build and run on macOS. The
+firmware is the same for every host and is built on Linux.
+
+- **Install:** install Nix, with flakes enabled, then run
+
+      nix build github:PureDarwin/pdkey#pdkey-host
+
+  You get `result/bin/pdkey` and `result/lib/pdkey-pkcs11.so`. The module keeps the
+  `.so` name on macOS too (it is a Mach-O dynamic library); OpenSSH and
+  pkcs11-provider load it by path, and OpenSC names its macOS module the same way.
+- **Platforms:**
+  - Intel Macs: tested. They use nixpkgs 26.05, the last release with x86_64-darwin.
+  - Apple silicon: builds from the same flake, but no Apple-silicon Mac has run it
+    yet.
+- **ssh and ssh-agent:** use OpenSSH from nixpkgs, `nix shell nixpkgs#openssh`, and
+  start the agent the same way as on Linux: `eval "$(ssh-agent -P '/nix/store/*')"`.
+  Apple's /usr/bin/ssh-agent is not the tested path.
+- **OpenSSL:** use OpenSSL 3 and pkcs11-provider from nixpkgs. The flake exports
+  `#pkcs11-provider`; on macOS the provider module is `lib/ossl-modules/pkcs11.dylib`.
+  Use pkcs11-provider 1.3.0 or newer: 1.2.0 cuts every PIN, a PIN file included, to 32
+  characters. nixpkgs 26.05 (Intel Macs) ships 1.2.0, which is why the flake's
+  `#pkcs11-provider` builds 1.3.0 there.
+- **PIN files:** macOS has no RAM-only tmpfs like /dev/shm. Put the PIN file in a
+  private directory under $TMPDIR and delete it right after:
+
+      d=$(mktemp -d "$TMPDIR/pdkey.XXXXXX"); chmod 700 "$d"
+      read -rs "PW?passphrase: "; printf '%s' "$PW" > "$d/pin"; unset PW   # zsh, the macOS default shell
+      # ... pkcs11-module-token-pin = file:$d/pin ...
+      rm -rf "$d"
+
+  The file briefly touches the (FileVault-encrypted) APFS volume. `provision.sh dsk`
+  does the same for the DSK: on macOS it uses a 0700 directory under $TMPDIR, writes,
+  reads back, then zeroes and deletes the file.
+- **Notifications:** besides the terminal message, the module shows the "press the
+  BOOT button" notification through `osascript`.
+- **No udev:** macOS needs no device rule. Any user process can open the stick.
+- **Secure Boot signing is a Linux task.** systemd-sbsign and sbsigntool do not exist
+  on macOS. Signing with the Ed25519 key (git tags, SHA256SUMS) works on macOS.
+- **Provisioning:** do it from Linux.
+  - `tools/provision.sh` avoids GNU-only tools and builds its temp files the macOS
+    way, but it has never been run against a stick from a Mac.
+  - The OTP steps were written and tested against picotool 2.3.1. nixpkgs 26.05 (Intel
+    Macs) has picotool 2.2.0-a4, which builds there but is untested with this script.
+  - nixpkgs unstable (Apple silicon) has 2.3.1.
+
 ## Known hardware and tool behaviour
 
 - **RP2350 A2, erratum RP2350-E15:** picotool cannot write the lock rows of OTP pages
@@ -365,7 +412,9 @@ These go to PureDarwin's `tools/release/release-key.pub` and
   bits), so the script compares only the low 16 bits.
 - **pkcs11-provider:** a PIN typed at its interactive prompt is capped at 32 characters
   (MAX_PIN_LENGTH in its session.c). Use `pkcs11-module-token-pin = file:...`, which
-  allows 256.
+  allows 256 in 1.3.0 and newer. 1.2.0 caps PIN files at 32 too, and then a long
+  passphrase fails as a wrong PIN (CKR_PIN_INCORRECT, "Could not find private key").
+  The flake's `#pkcs11-provider` is 1.3.0 or newer on every platform.
 - **ssh-agent:** it refuses PKCS#11 modules outside /usr/lib* unless started with
   `-P '/nix/store/*'`, or another allow-list matching the module path.
 - **zsh:** `read` has no `-p`; use `read -rs "PW?prompt: "`.

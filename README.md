@@ -25,7 +25,8 @@ ssh-keygen, OpenSSL 3 with pkcs11-provider, and systemd-sbsign.
 ## Build
 
     nix build .#firmware            # button mode, Pico 2 (also: -ws2812-gpio16/22, -pico2w)
-    nix build .#pdkey-host          # pdkey CLI, pdkey-pkcs11.so, libpdkey
+    nix build .#pdkey-host          # pdkey CLI, pdkey-pkcs11.so, libpdkey (Linux and macOS)
+    nix build github:PureDarwin/pdkey#pdkey-host   # the same, straight from GitHub
     nix flake check                 # core unit tests, host + PKCS#11 tests over the simulator
 
 Firmware is built unsigned. `tools/provision.sh seal` signs it with an offline boot key.
