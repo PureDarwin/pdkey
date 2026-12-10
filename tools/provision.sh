@@ -169,7 +169,8 @@ shown or stored: there is no backup of the DSK by design. Rows must be blank."
 		for ((r = 0; r < DSK_ROWS; r++)); do
 			want=$(od -An -tu2 -j $((2 * r)) -N 2 --endian=little "$tmp" | tr -d ' ')
 			got=$(otp_row_value -e "$(printf '0x%x' $((DSK_ROW + r)))")
-			[ -n "$got" ] && [ $((got)) -eq "$want" ] || die "read-back mismatch at row $((DSK_ROW + r))"
+			# picotool prints the whole 24-bit row (data plus ECC bits) for otp get, compare the 16 data bits
+			[ -n "$got" ] && [ $((got & 0xffff)) -eq "$want" ] || die "read-back mismatch at row $(printf '0x%x' $((DSK_ROW + r)))"
 		done
 		say "OK: DSK written and read back. Destroying the RAM copy."
 	else
