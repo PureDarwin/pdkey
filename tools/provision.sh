@@ -107,16 +107,37 @@ $out"
 
 # page 48 locked against the bootloader: PAGE48_LOCK1 reads back as LOCK_DSK (RP2350 A2), or, as the A4 bootrom
 # does, the read of PAGE48_LOCK1 itself is refused by page 48's bootloader lock. Either way the DSK row must be refused.
-dsk_page_locked() {
-	local out
-	if "$PICOTOOL" otp get -n -e "$DSK_ROW" 2>/dev/null | grep -q '^ *VALUE'; then
-		return 1
+#
+# Protection checks are three-way, and only positive evidence counts as
+# protected: a successful read means NOT protected, picotool's explicit
+# "permission failure" means protected, and anything else (USB error, stick
+# unplugged, empty or unknown output) is inconclusive and stops the script.
+# bl_read sets BL_STATE to readable or refused, and BL_VALUE on a read.
+BL_STATE=
+BL_VALUE=
+bl_read() {
+	local out rc
+	out=$("$PICOTOOL" otp get -n "$@" 2>&1) && rc=0 || rc=$?
+	BL_VALUE=$(printf '%s\n' "$out" | sed -n 's/^ *VALUE \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
+	if [ "$rc" = 0 ] && [ -n "$BL_VALUE" ]; then
+		BL_STATE=readable
+	elif printf '%s\n' "$out" | grep -q 'permission failure'; then
+		BL_STATE=refused
+	else
+		die "inconclusive OTP read ($*), cannot tell whether it is protected:
+$out"
 	fi
-	out=$("$PICOTOOL" otp get -n PAGE48_LOCK1 2>&1) && {
-		printf '%s\n' "$out" | grep -q "^ *VALUE $LOCK_DSK" && return 0
-		return 1
-	}
-	printf '%s\n' "$out" | grep -q 'permission failure'
+}
+
+dsk_page_locked() {
+	bl_read -e "$DSK_ROW"
+	[ "$BL_STATE" = refused ] || return 1          # DSK readable: not locked
+	bl_read PAGE48_LOCK1
+	if [ "$BL_STATE" = readable ]; then              # A2: the lock row stays readable
+		[ "$BL_VALUE" = "$LOCK_DSK" ]
+	else                                            # A4: refused by page 48's own lock
+		return 0
+	fi
 }
 
 need_file() { [ -f "$1" ] || die "no such file: $1"; }
@@ -361,11 +382,14 @@ cmd_verify() {
 	# the DSK must no longer be readable over PICOBOOT
 	if [ "$DRY" = 1 ]; then
 		run "$PICOTOOL" otp get -n -e "$DSK_ROW"
-	elif "$PICOTOOL" otp get -n -e "$DSK_ROW" 2>/dev/null | grep -q '^ *VALUE'; then
-		say "FAIL  DSK row $DSK_ROW is still readable by the bootloader (reset the stick? locks apply after reset)"
-		FAILS=$((FAILS + 1))
 	else
-		say "ok    DSK row $DSK_ROW not readable by the bootloader"
+		bl_read -e "$DSK_ROW" # dies when inconclusive
+		if [ "$BL_STATE" = readable ]; then
+			say "FAIL  DSK row $DSK_ROW is still readable by the bootloader (reset the stick? locks apply after reset)"
+			FAILS=$((FAILS + 1))
+		else
+			say "ok    DSK row $DSK_ROW refused to the bootloader (permission failure)"
+		fi
 	fi
 	if [ "$DRY" = 0 ]; then
 		[ "$FAILS" = 0 ] || die "$FAILS check(s) failed"
@@ -384,6 +408,12 @@ cmd_update() {
 }
 
 usage() { sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+# Tests source this file with PDKEY_PROVISION_LIB=1 to call the checks directly.
+if [ "${PDKEY_PROVISION_LIB:-0}" = 1 ]; then
+	# shellcheck disable=SC2317 # exit only when executed instead of sourced
+	return 0 2>/dev/null || exit 0
+fi
 
 # --dry-run is accepted anywhere on the line: a dry run that is silently ignored would write OTP
 args=()
