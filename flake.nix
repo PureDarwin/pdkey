@@ -138,6 +138,8 @@
             ${hostSim}/bin/pdkey --pin-fd 3 genkey 0 3<$TMPDIR/p11.pin >/dev/null
             ./test_pkcs11 ${hostSim}/lib/pdkey-pkcs11.so ${hostSim}/bin/pdkey $PDKEY_SIM_CLOCK "$P"
           )
+          bash tests/run-multi.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
+            ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
           PDKEY_SBSIGN=${pkgs.systemd.out}/lib/systemd/systemd-sbsign \
           PDKEY_TEST_EFI=${pkgs.systemd.out}/lib/systemd/boot/efi/systemd-bootx64.efi \
           bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
