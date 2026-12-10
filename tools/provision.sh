@@ -72,11 +72,24 @@ banner_irreversible() {
 }
 
 # picotool otp get prints "VALUE 0x...." for a row, "field NAME (...) = x".
+# every OTP read goes through here: a failed read stops the script with a message, never silently
 otp_row_value() {
-	"$PICOTOOL" otp get -n "$@" | sed -n 's/^VALUE \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1
+	local out v
+	out=$("$PICOTOOL" otp get -n "$@" 2>&1) || die "picotool could not read OTP ($*): is the stick in BOOTSEL (hold BOOT while plugging in)?
+$out"
+	v=$(printf '%s\n' "$out" | sed -n 's/^VALUE \(0x[0-9a-fA-F]*\).*/\1/p' | head -n 1)
+	[ -n "$v" ] || die "picotool gave no value for OTP ($*):
+$out"
+	printf '%s\n' "$v"
 }
 otp_field_value() { # ROW FIELD
-	"$PICOTOOL" otp get -n "$1.$2" | sed -n "s/^ *field $2 .* = \([0-9a-fA-F]*\)\$/0x\1/p" | head -n 1
+	local out v
+	out=$("$PICOTOOL" otp get -n "$1.$2" 2>&1) || die "picotool could not read OTP $1.$2: is the stick in BOOTSEL?
+$out"
+	v=$(printf '%s\n' "$out" | sed -n "s/^ *field $2 .* = \([0-9a-fA-F]*\)\$/0x\1/p" | head -n 1)
+	[ -n "$v" ] || die "picotool gave no value for OTP $1.$2:
+$out"
+	printf '%s\n' "$v"
 }
 
 need_file() { [ -f "$1" ] || die "no such file: $1"; }
@@ -166,7 +179,7 @@ shown or stored: there is no backup of the DSK by design. Rows must be blank."
 
 # ---- lock-pages ----
 cmd_lock_pages() {
-	local p r v
+	local p r v w
 	banner_irreversible
 	confirm "Will write:
   PAGE48_LOCK1 = $LOCK_DSK  (DSK: Secure read-only, Non-secure none, bootloader/picotool none)
@@ -178,7 +191,8 @@ Locks take effect at the next reset. After this, picotool can never read the DSK
 		# the DSK must be in place: rows must not be blank
 		v=0
 		for ((r = 0; r < DSK_ROWS; r++)); do
-			v=$((v | $(otp_row_value -e "$(printf '0x%x' $((DSK_ROW + r)))")))
+			w=$(otp_row_value -e "$(printf '0x%x' $((DSK_ROW + r)))")
+			v=$((v | w))
 		done
 		[ "$v" -ne 0 ] || die "page 48 is blank: run 'dsk' first"
 	fi
@@ -306,7 +320,12 @@ cmd_update() {
 
 usage() { sed -n '4,21p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
-[ "${1:-}" = --dry-run ] && { DRY=1; shift; }
+# --dry-run is accepted anywhere on the line: a dry run that is silently ignored would write OTP
+args=()
+for a in "$@"; do
+	if [ "$a" = --dry-run ]; then DRY=1; else args+=("$a"); fi
+done
+set -- "${args[@]}"
 [ $# -ge 1 ] || usage
 c=$1
 shift
