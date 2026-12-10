@@ -84,14 +84,59 @@
         '';
         dontFixup = true;
       };
+
+      # Host tools (USB transport only). This is what gets installed.
+      host = pkgs.stdenv.mkDerivation {
+        pname = "pdkey-host";
+        version = "0.1";
+        src = lib.fileset.toSource { root = ./host; fileset = ./host; };
+        nativeBuildInputs = [ pkgs.pkg-config ];
+        buildInputs = [ pkgs.libusb1 ];
+        makeFlags = [ "PREFIX=$(out)" ];
+      };
+
+      # TESTS ONLY: host tools with the in-process sim transport (PDKEY_SIM=1),
+      # linked against a PIC build of core. Never installed or exported as a package.
+      corePic = core.overrideAttrs (o: {
+        cmakeFlags = o.cmakeFlags ++ [ "-DCMAKE_POSITION_INDEPENDENT_CODE=ON" ];
+      });
+      hostSim = host.overrideAttrs (o: {
+        pname = "pdkey-host-sim-test-only";
+        makeFlags = o.makeFlags ++ [ "WITH_SIM=1" "CORE_PREFIX=${corePic}" ];
+      });
+
+      hostTests = pkgs.stdenv.mkDerivation {
+        pname = "pdkey-host-tests";
+        version = "0.1";
+        src = lib.fileset.toSource {
+          root = ./.;
+          fileset = lib.fileset.unions [ ./host/libpdkey.h ./tests ];
+        };
+        nativeBuildInputs = [ pkgs.pkg-config pkgs.openssh pkgs.openssl ];
+        buildInputs = [ pkgs.openssl pkgs.libusb1 ];
+        buildPhase = ''
+          cc -std=gnu11 -O1 -g -Wall -Wextra -Ihost -o test_host tests/test_host.c \
+            ${hostSim}/lib/libpdkey.a -L${corePic}/lib -lpdkey_sim -lpdkey_core -lpdkey_crypto \
+            $(pkg-config --libs libusb-1.0 libcrypto)
+        '';
+        doCheck = true;
+        checkPhase = ''
+          ./test_host
+          bash tests/run-tools.sh ${hostSim}/bin ${hostSim}/lib/pdkey-pkcs11.so \
+            ${pkgs.pkcs11-provider}/lib/ossl-modules/pkcs11.so
+        '';
+        installPhase = "touch $out";
+      };
     in
     {
       packages.${system} = {
         inherit core firmware;
+        pdkey-host = host;
         default = firmware;
       };
       checks.${system} = {
         core-tests = core;
+        host-tests = hostTests;
       };
     };
 }
